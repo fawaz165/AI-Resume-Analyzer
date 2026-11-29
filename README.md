@@ -1,8 +1,8 @@
 # AI Resume Analyzer & Job Matching System
 
-An AI-powered resume analysis and intelligent job matching system using natural language processing (NLP) and semantic similarity. This repository currently contains the Day 1 application foundation: a responsive resume-analysis workspace, PDF selection and validation, job-description input, and a FastAPI health service.
+AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive resume workspace, in-memory PDF text extraction, job-description input, and a FastAPI health service. NLP matching, semantic similarity, and AI recommendations are planned features.
 
-> **Current status:** The matching algorithm, PDF text extraction, and AI recommendations described below are planned. They are not implemented in this Day 1 foundation. The Analyze action validates the inputs and explains that analysis will be added in a later stage.
+> **Current status:** PDF text extraction is implemented. Resume–job matching, NLP skill extraction, semantic similarity, and AI recommendations remain planned and are not implemented.
 
 ## Problem statement
 
@@ -23,7 +23,8 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 - Responsive React and Vite dashboard with placeholder navigation.
 - PDF resume selection, drag and drop, removal, and 5 MB file-size validation.
 - Job-description text entry, character counter, clear action, and sample description.
-- Input validation and a clear placeholder response for the not-yet-implemented analysis engine.
+- In-memory extraction of selectable text from every page of a PDF, with filename, page count, and character count.
+- Expandable extracted-text preview and clear parser loading, success, and error states.
 - Live backend health check through the FastAPI `/api/health` endpoint.
 - Windows launcher with start, stop, and exit options (`start_project.bat`).
 
@@ -41,21 +42,24 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 | Area | Technologies |
 | --- | --- |
 | Frontend | React, Vite, JavaScript, Axios, Lucide React, Recharts, CSS |
-| Backend | Python, FastAPI, Uvicorn, Python Multipart |
+| Backend | Python, FastAPI, Uvicorn, Python Multipart, PyMuPDF |
 | Future matching | NLP and semantic similarity (planned; no matching model is included yet) |
 
 ## System architecture
 
-The React single-page application collects a resume file and job description in the browser. The Axios service calls the FastAPI health endpoint to show whether the backend is reachable. Resume analysis and document processing endpoints will be added in a later development stage; currently, the frontend does not upload the selected resume.
+The React single-page application collects a resume file and job description in the browser. Axios sends the selected PDF to the FastAPI parser, which reads it in memory with PyMuPDF and returns selectable text and metadata. The frontend also calls the health endpoint to show whether the backend is reachable. No resume–job matching is performed yet.
 
 ```text
 Browser (React + Vite)
   ├── Resume selection and job description form
-  └── Axios health check ──────────────┐
-                                       ▼
-                              FastAPI application
-                              ├── GET /
-                              └── GET /api/health
+  ├── Axios PDF upload ─────────────────┐
+  └── Axios health check ───────────────┤
+                                        ▼
+                               FastAPI application
+                               ├── GET /
+                               ├── GET /api/health
+                               └── POST /api/resumes/parse
+                                      └── PyMuPDF (in-memory)
 ```
 
 ## Project structure
@@ -64,13 +68,19 @@ Browser (React + Vite)
 AI-Resume-Analyzer/
 ├── backend/
 │   ├── app/
-│   │   ├── database/          # Future persistence boundary
-│   │   ├── routes/            # FastAPI route modules
-│   │   ├── services/          # Future analysis services
+│   │   ├── database/          # Reserved for future persistence; resumes are not stored
+│   │   ├── routes/
+│   │   │   ├── health.py
+│   │   │   └── resumes.py     # PDF parsing endpoint
+│   │   ├── services/
+│   │   │   └── resume_parser.py
 │   │   ├── utils/             # Shared backend helpers
 │   │   └── main.py            # FastAPI app: app.main:app
 │   ├── requirements.txt
-│   └── .env.example
+│   ├── requirements-dev.txt
+│   ├── .env.example
+│   └── tests/
+│       └── test_resume_parser.py
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
@@ -112,6 +122,13 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+```
+
+To run the synthetic PDF API tests, install the separate test dependencies:
+
+```powershell
+pip install -r requirements-dev.txt
+pytest
 ```
 
 ### Frontend setup
@@ -159,10 +176,43 @@ Local URLs:
 1. Open the frontend at `http://localhost:5173`.
 2. Select or drag a PDF resume (maximum 5 MB) into the resume area.
 3. Paste a job description, or load the sample description.
-4. Select **Analyze my resume**. The page validates the inputs and reports that the analysis engine is planned for a later stage.
+4. Select **Analyze my resume**. The frontend sends the PDF to the parser and shows its filename, page count, character count, and an expandable extracted-text preview.
 5. Use the backend status card to check the real API health endpoint.
 
-The current version does not upload or extract resume content and does not calculate a match score.
+The current version extracts PDF text but does not calculate a match score or compare the resume with the job description.
+
+## PDF parsing API
+
+`POST /api/resumes/parse` accepts one multipart form field named `file` and returns extracted text and metadata. The maximum upload size is 5 MB. Only `.pdf` uploads with a PDF signature that PyMuPDF can open are accepted. Empty, corrupt, password-protected, unsupported, and no-text PDFs return a clear error. Scanned or image-only PDFs are not OCR processed; upload a text-based PDF instead.
+
+Example request:
+
+```bash
+curl -X POST http://localhost:8000/api/resumes/parse \
+  -F "file=@sample_resume.pdf"
+```
+
+Example success response:
+
+```json
+{
+  "success": true,
+  "filename": "sample_resume.pdf",
+  "total_pages": 2,
+  "character_count": 2500,
+  "extracted_text": "Extracted resume content...",
+  "message": "Resume text extracted successfully."
+}
+```
+
+Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsupported formats, password-protected files, or PDFs without selectable text return HTTP 422. The parser reads the upload in memory, closes the upload and PDF document after processing, and does not write resume files or extracted text to disk or a database. Scanned PDFs need OCR, which is not included.
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Text extracted successfully |
+| 400 | Empty, invalid-signature, or corrupt PDF |
+| 413 | File exceeds 5 MB |
+| 422 | Unsupported format, password protection, or no selectable text |
 
 ## Matching algorithm overview
 
@@ -178,7 +228,7 @@ Screenshots are not included yet. Add reviewed, privacy-safe product screenshots
 
 ## Future enhancements
 
-- Secure resume upload and PDF text extraction.
+- Optional authenticated upload controls and retention settings.
 - NLP and semantic similarity-based matching with explainable scoring.
 - Skills, ATS keywords, experience, and education analysis.
 - Tailored improvement recommendations.

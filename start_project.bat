@@ -207,7 +207,7 @@ if not exist "%VENV_PY%" (
         exit /b 1
     )
 ) else (
-    "%VENV_PY%" -c "import fastapi, uvicorn" >nul 2>&1
+    "%VENV_PY%" -c "import fastapi, uvicorn, pymupdf" >nul 2>&1
     if errorlevel 1 (
         echo Required FastAPI packages are missing; installing requirements...
         "%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements.txt"
