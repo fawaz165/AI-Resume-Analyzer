@@ -1,0 +1,67 @@
+# Python virtual environments and bytecode
+venv/
+.venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Node dependencies and generated builds
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Local configuration and secrets. Keep sanitized examples in the repository.
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local databases and database journals
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+instance/
+
+# User uploads and generated personal reports
+**/uploads/
+**/user_uploads/
+**/uploaded_resumes/
+**/generated_reports/
+**/reports/
+*.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
+
+# Runtime state and logs
+.resumeai-*.pid
+*.log
+*.tmp
+*.temp
+
+# Test and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.vite/
+
+# IDE and operating system files
+.idea/
+.vscode/
+.vs/
+*.suo
+*.user
+.DS_Store
+Thumbs.db
