@@ -99,8 +99,8 @@ AI-Resume-Analyzer/
 Clone the repository and change to its directory:
 
 ```powershell
-git clone https://github.com/fawaz165/AI-Resume-Analyzer-.git
-cd AI-Resume-Analyzer-
+git clone https://github.com/fawaz165/AI-Resume-Analyzer.git
+cd AI-Resume-Analyzer
 ```
 
 ### Backend setup
