@@ -42,44 +42,10 @@ call :CHECK_BACKEND_DEPS
 if errorlevel 1 goto :ACTION_DONE
 
 echo.
-echo Checking for existing project servers...
-set "PROCESS_KIND=backend"
-set "EXPECTED_EXE=%VENV_PY%"
-set "EXPECTED_SCRIPT=uvicorn app.main:app"
-set "PID_FILE=%BACKEND_PID_FILE%"
-call :PID_IS_ACTIVE
-if not errorlevel 1 (
-    echo Backend is already running for this project.
-    set "BACKEND_TRACKED=1"
-)
-
-set "PROCESS_KIND=frontend"
-set "EXPECTED_EXE=%NODE_EXE%"
-set "EXPECTED_SCRIPT=%FRONTEND_DIR%\node_modules\vite\bin\vite.js"
-set "PID_FILE=%FRONTEND_PID_FILE%"
-call :PID_IS_ACTIVE
-if not errorlevel 1 (
-    echo Frontend is already running for this project.
-    set "FRONTEND_TRACKED=1"
-)
-
-if not defined BACKEND_TRACKED call :START_BACKEND
-if not defined FRONTEND_TRACKED call :START_FRONTEND
-
-echo.
-echo Waiting 5 seconds for server initialization...
-timeout /t 5 /nobreak >nul
-
-set "BACKEND_STATUS=Not responding"
-powershell -NoProfile -Command "try {$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 '%BACKEND_URL%/api/health'; if($r.StatusCode -eq 200){exit 0}} catch {}; exit 1"
-if not errorlevel 1 set "BACKEND_STATUS=Running"
-
-set "FRONTEND_STATUS=Not responding"
-powershell -NoProfile -Command "try {$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 '%FRONTEND_URL%'; if($r.StatusCode -eq 200){exit 0}} catch {}; exit 1"
-if not errorlevel 1 (
-    set "FRONTEND_STATUS=Running"
-    start "" "%FRONTEND_URL%"
-)
+echo Starting servers and checking readiness (maximum 15 seconds)...
+set "BACKEND_STATUS=Startup check failed"
+set "FRONTEND_STATUS=Startup check failed"
+call :START_SERVERS
 
 echo.
 echo ============================================================
@@ -87,8 +53,8 @@ echo Frontend: %FRONTEND_URL%  [%FRONTEND_STATUS%]
 echo Backend:  %BACKEND_URL%  [%BACKEND_STATUS%]
 echo API docs: %BACKEND_URL%/docs
 echo.
-if /I not "%BACKEND_STATUS%"=="Running" echo Check the backend terminal for startup errors.
-if /I not "%FRONTEND_STATUS%"=="Running" echo Check the frontend terminal for startup errors.
+if /I not "%BACKEND_STATUS%"=="Running" if /I not "%BACKEND_STATUS%"=="Already running" echo Check the backend terminal or port 8000 for startup errors.
+if /I not "%FRONTEND_STATUS%"=="Running" if /I not "%FRONTEND_STATUS%"=="Already running" echo Check the frontend terminal or port 5173 for startup errors.
 echo Choose [2] from this menu to stop only the tracked project processes.
 echo Closing the server terminal windows also stops their servers.
 echo ============================================================
@@ -219,57 +185,13 @@ if not exist "%VENV_PY%" (
 )
 exit /b 0
 
-:START_BACKEND
-set "PROCESS_KIND=backend"
-powershell -NoProfile -Command "$p=Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue; if($p){exit 0}else{exit 1}"
-if not errorlevel 1 (
-    echo Backend port 8000 is already occupied; leaving that process untouched.
-    exit /b 0
-)
-echo Starting FastAPI (app.main:app) in a separate terminal...
-set "PROCESS_EXE=%VENV_PY%"
-set "PROCESS_DIR=%BACKEND_DIR%"
-set "PROCESS_PID_FILE=%BACKEND_PID_FILE%"
-set "PROCESS_ARGS=-m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000"
-call :LAUNCH_PROCESS
-exit /b %ERRORLEVEL%
-
-:START_FRONTEND
-set "PROCESS_KIND=frontend"
-powershell -NoProfile -Command "$p=Get-NetTCPConnection -State Listen -LocalPort 5173 -ErrorAction SilentlyContinue; if($p){exit 0}else{exit 1}"
-if not errorlevel 1 (
-    echo Frontend port 5173 is already occupied; leaving that process untouched.
-    exit /b 0
-)
-echo Starting Vite in a separate terminal...
-set "PROCESS_EXE=%NODE_EXE%"
-set "PROCESS_DIR=%FRONTEND_DIR%"
-set "PROCESS_PID_FILE=%FRONTEND_PID_FILE%"
-set "VITE_SCRIPT=%FRONTEND_DIR%\node_modules\vite\bin\vite.js"
-set "PROCESS_ARGS="%VITE_SCRIPT%" --host 0.0.0.0 --port 5173"
-call :LAUNCH_PROCESS
-exit /b %ERRORLEVEL%
-
-:LAUNCH_PROCESS
-powershell -NoProfile -Command "$p=Start-Process -FilePath $env:PROCESS_EXE -ArgumentList $env:PROCESS_ARGS -WorkingDirectory $env:PROCESS_DIR -PassThru; $p.Id | Set-Content -LiteralPath $env:PROCESS_PID_FILE -Encoding ascii; if($p.HasExited){exit 1}"
-if errorlevel 1 (
-    echo ERROR: Could not start %PROCESS_KIND%. Check the server terminal and configuration.
-    exit /b 1
-)
+:START_SERVERS
+set "EXPECTED_BACKEND_SCRIPT=uvicorn app.main:app"
+set "EXPECTED_FRONTEND_SCRIPT=%FRONTEND_DIR%\node_modules\vite\bin\vite.js"
+for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $client=[Net.Http.HttpClient]::new(); $client.Timeout=[TimeSpan]::FromMilliseconds(300); function Get-ReadyFlags { $b=$client.GetAsync('http://127.0.0.1:8000/api/health',[Net.Http.HttpCompletionOption]::ResponseHeadersRead); $f=$client.GetAsync('http://127.0.0.1:5173',[Net.Http.HttpCompletionOption]::ResponseHeadersRead); try{[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($b,$f),300)}catch{}; $flags=0; if($b.IsCompleted -and !$b.IsFaulted -and !$b.IsCanceled){$r=$b.Result;if($r.StatusCode -eq 200){$flags+=1};$r.Dispose()}; if($f.IsCompleted -and !$f.IsFaulted -and !$f.IsCanceled){$r=$f.Result;if($r.StatusCode -eq 200){$flags+=2};$r.Dispose()}; return $flags }; function Test-ListeningPort([int]$port) { $tcp=[Net.Sockets.TcpClient]::new(); try{$pending=$tcp.BeginConnect('127.0.0.1',$port,$null,$null); return ($pending.AsyncWaitHandle.WaitOne(150) -and $tcp.Connected)}catch{return $false}finally{$tcp.Close()} }; function Test-TrackedProcess([string]$path,[string]$exe,[string]$needle) { if(!(Test-Path -LiteralPath $path)){return $false}; $id=0; $raw=Get-Content -LiteralPath $path -Raw; if(![int]::TryParse($raw.Trim(),[ref]$id)){$id=0}; $p=$null; if($id -gt 0){$p=Get-CimInstance Win32_Process -Filter ('ProcessId = '+$id)}; $valid=$false; if($p -and $p.ExecutablePath -ieq $exe -and $p.CommandLine -and $p.CommandLine.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0){$valid=$true}; if(!$valid){Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue}; return $valid }; $flags=Get-ReadyFlags; $backendState='Starting'; $frontendState='Starting';  if($flags -band 1){$backendState='Already running'}else{$owned=Test-TrackedProcess $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT; if($owned){$backendState='Starting'}elseif(Test-ListeningPort 8000){$backendState='Port in use'}else{try{$p=Start-Process -FilePath $env:VENV_PY -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' -WorkingDirectory $env:BACKEND_DIR -WindowStyle Normal -PassThru; Set-Content -LiteralPath $env:BACKEND_PID_FILE -Value $p.Id -Encoding ascii;$backendState='Starting'}catch{$backendState='Failed to start'}}}; if($flags -band 2){$frontendState='Already running'}else{$owned=Test-TrackedProcess $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT; if($owned){$frontendState='Starting'}elseif(Test-ListeningPort 5173){$frontendState='Port in use'}else{try{$viteArgs='"'+$env:EXPECTED_FRONTEND_SCRIPT+'" --host 0.0.0.0 --port 5173';$p=Start-Process -FilePath $env:NODE_EXE -ArgumentList $viteArgs -WorkingDirectory $env:FRONTEND_DIR -WindowStyle Normal -PassThru;Set-Content -LiteralPath $env:FRONTEND_PID_FILE -Value $p.Id -Encoding ascii;$frontendState='Starting'}catch{$frontendState='Failed to start'}}}; $clock=[Diagnostics.Stopwatch]::StartNew(); while($clock.Elapsed.TotalSeconds -lt 15){$flags=Get-ReadyFlags;if(($flags -band 1) -and $backendState -ne 'Already running'){$backendState='Running'};if($flags -band 2){if($frontendState -ne 'Already running'){$frontendState='Running'}};if(($flags -band 1) -and ($flags -band 2)){break};Start-Sleep -Milliseconds 200};if($backendState -eq 'Starting'){$backendState='Timed out after 15 seconds'};if($frontendState -eq 'Starting'){$frontendState='Timed out after 15 seconds'};$client.Dispose();[Console]::Out.WriteLine(('RESULT|{0}|{1}' -f $backendState,$frontendState))"`) do if "%%A"=="RESULT" (set "BACKEND_STATUS=%%B"&set "FRONTEND_STATUS=%%C")
+if /I "%FRONTEND_STATUS%"=="Running" start "" "%FRONTEND_URL%"
+if /I "%FRONTEND_STATUS%"=="Already running" start "" "%FRONTEND_URL%"
 exit /b 0
-
-:PID_IS_ACTIVE
-if not exist "%PID_FILE%" exit /b 1
-set "CHECK_PID="
-set /p CHECK_PID=<"%PID_FILE%"
-if not defined CHECK_PID exit /b 1
-powershell -NoProfile -Command "$p=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $env:CHECK_PID) -ErrorAction SilentlyContinue; if(!$p){exit 1}; if($p.ExecutablePath -ieq $env:EXPECTED_EXE -and $p.CommandLine -like ('*' + $env:EXPECTED_SCRIPT + '*')){exit 0}; exit 1"
-if errorlevel 1 (
-    del "%PID_FILE%" >nul 2>&1
-    exit /b 1
-)
-exit /b 0
-
 :STOP_TRACKED
 if not exist "%PID_FILE%" (
     echo No tracked %PROCESS_KIND% process was found.
