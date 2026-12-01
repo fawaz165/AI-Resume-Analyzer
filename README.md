@@ -1,8 +1,8 @@
 # AI Resume Analyzer & Job Matching System
 
-AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive resume workspace, in-memory PDF text extraction, job-description input, and a FastAPI health service. NLP matching, semantic similarity, and AI recommendations are planned features.
+AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive resume workspace, in-memory PDF text extraction, regex-based technical skill extraction, job-description input, and a FastAPI health service. Job matching, semantic similarity, and AI recommendations are planned features.
 
-> **Current status:** PDF text extraction is implemented. Resume–job matching, NLP skill extraction, semantic similarity, and AI recommendations remain planned and are not implemented.
+> **Current status:** PDF text extraction and regex-based technical skill extraction are implemented. Resume–job matching, semantic similarity, and AI recommendations remain planned and are not implemented.
 
 ## Problem statement
 
@@ -24,7 +24,8 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 - PDF resume selection, drag and drop, removal, and 5 MB file-size validation.
 - Job-description text entry, character counter, clear action, and sample description.
 - In-memory extraction of selectable text from every page of a PDF, with filename, page count, and character count.
-- Expandable extracted-text preview and clear parser loading, success, and error states.
+- Regex-based technical skill extraction across programming languages, frameworks, AI/ML, databases, cloud, DevOps, and networking with alias normalization and deduplication.
+- Categorized skill chips and expandable extracted-text preview with clear parser loading, success, and error states.
 - Live backend health check through the FastAPI `/api/health` endpoint.
 - Windows launcher with start, stop, and exit options (`start_project.bat`).
 
@@ -47,7 +48,7 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 
 ## System architecture
 
-The React single-page application collects a resume file and job description in the browser. Axios sends the selected PDF to the FastAPI parser, which reads it in memory with PyMuPDF and returns selectable text and metadata. The frontend also calls the health endpoint to show whether the backend is reachable. No resume–job matching is performed yet.
+The React single-page application collects a resume file and job description in the browser. Axios sends the selected PDF to the FastAPI parser, which reads it in memory with PyMuPDF, extracts categorized technical skills with regex patterns, and returns the text, skills, and metadata. The frontend also calls the health endpoint to show whether the backend is reachable. No resume–job matching is performed yet.
 
 ```text
 Browser (React + Vite)
@@ -59,7 +60,8 @@ Browser (React + Vite)
                                ├── GET /
                                ├── GET /api/health
                                └── POST /api/resumes/parse
-                                      └── PyMuPDF (in-memory)
+                                      ├── PyMuPDF (in-memory)
+                                      └── Regex skill extractor
 ```
 
 ## Project structure
@@ -73,14 +75,16 @@ AI-Resume-Analyzer/
 │   │   │   ├── health.py
 │   │   │   └── resumes.py     # PDF parsing endpoint
 │   │   ├── services/
-│   │   │   └── resume_parser.py
+│   │   │   ├── resume_parser.py
+│   │   │   └── skill_extractor.py
 │   │   ├── utils/             # Shared backend helpers
 │   │   └── main.py            # FastAPI app: app.main:app
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
 │   ├── .env.example
 │   └── tests/
-│       └── test_resume_parser.py
+│       ├── test_resume_parser.py
+│       └── test_skill_extractor.py
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
@@ -176,19 +180,19 @@ Local URLs:
 1. Open the frontend at `http://localhost:5173`.
 2. Select or drag a PDF resume (maximum 5 MB) into the resume area.
 3. Paste a job description, or load the sample description.
-4. Select **Analyze my resume**. The frontend sends the PDF to the parser and shows its filename, page count, character count, and an expandable extracted-text preview.
+4. Select **Analyze my resume**. The frontend sends the PDF to the parser and shows its filename, page count, character count, categorized technical skill chips, and an expandable extracted-text preview.
 5. Use the backend status card to check the real API health endpoint.
 
-The current version extracts PDF text but does not calculate a match score or compare the resume with the job description.
+The current version extracts PDF text and technical skills from the resume, but does not calculate a match score or compare the resume with the job description.
 
-## PDF parsing API
+## PDF parsing & skill extraction API
 
-`POST /api/resumes/parse` accepts one multipart form field named `file` and returns extracted text and metadata. The maximum upload size is 5 MB. Only `.pdf` uploads with a PDF signature that PyMuPDF can open are accepted. Empty, corrupt, password-protected, unsupported, and no-text PDFs return a clear error. Scanned or image-only PDFs are not OCR processed; upload a text-based PDF instead.
+`POST /api/resumes/parse` accepts one multipart form field named `file` and returns extracted text, categorized technical skills, `skill_count`, and metadata. The maximum upload size is 5 MB. Only `.pdf` uploads with a PDF signature that PyMuPDF can open are accepted. Empty, corrupt, password-protected, unsupported, and no-text PDFs return a clear error. Scanned or image-only PDFs are not OCR processed; upload a text-based PDF instead.
 
 Example request:
 
 ```bash
-curl -X POST http://localhost:8000/api/resumes/parse \
+curl -X POST http://127.0.0.1:8000/api/resumes/parse \
   -F "file=@sample_resume.pdf"
 ```
 
@@ -201,6 +205,13 @@ Example success response:
   "total_pages": 2,
   "character_count": 2500,
   "extracted_text": "Extracted resume content...",
+  "skills": {
+    "Programming Languages": ["Python", "TypeScript"],
+    "Frameworks & Libraries": ["FastAPI", "React"],
+    "Databases": ["PostgreSQL"],
+    "DevOps": ["Docker"]
+  },
+  "skill_count": 6,
   "message": "Resume text extracted successfully."
 }
 ```
