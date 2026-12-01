@@ -1,12 +1,13 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 title ResumeAI Project Launcher
 
 for %%I in ("%~dp0.") do set "PROJECT_ROOT=%%~fI\"
+set "BAT_PATH=%~f0"
 set "FRONTEND_DIR=%PROJECT_ROOT%frontend"
 set "BACKEND_DIR=%PROJECT_ROOT%backend"
-set "FRONTEND_URL=http://localhost:5173"
-set "BACKEND_URL=http://localhost:8000"
+set "FRONTEND_URL=http://127.0.0.1:5173"
+set "BACKEND_URL=http://127.0.0.1:8000"
 set "BACKEND_PID_FILE=%PROJECT_ROOT%.resumeai-backend.pid"
 set "FRONTEND_PID_FILE=%PROJECT_ROOT%.resumeai-frontend.pid"
 set "VENV_PY=%BACKEND_DIR%\venv\Scripts\python.exe"
@@ -42,19 +43,38 @@ call :CHECK_BACKEND_DEPS
 if errorlevel 1 goto :ACTION_DONE
 
 echo.
-echo Starting servers and checking readiness (maximum 15 seconds)...
+echo Starting servers and checking readiness (maximum 20 seconds)...
 set "BACKEND_STATUS=Startup check failed"
 set "FRONTEND_STATUS=Startup check failed"
+set "BROWSER_OPENED=0"
+set "BACKEND_DETAIL=Unknown error"
+set "FRONTEND_DETAIL=Unknown error"
+set "STARTUP_ELAPSED=0.0s"
 call :START_SERVERS
 
 echo.
 echo ============================================================
-echo Frontend: %FRONTEND_URL%  [%FRONTEND_STATUS%]
-echo Backend:  %BACKEND_URL%  [%BACKEND_STATUS%]
-echo API docs: %BACKEND_URL%/docs
+echo Frontend: !FRONTEND_URL!  [!FRONTEND_STATUS!]
+echo Backend:  !BACKEND_URL!  [!BACKEND_STATUS!]
+echo API docs: !BACKEND_URL!/docs
+echo Readiness check time: !STARTUP_ELAPSED!
 echo.
-if /I not "%BACKEND_STATUS%"=="Running" if /I not "%BACKEND_STATUS%"=="Already running" echo Check the backend terminal or port 8000 for startup errors.
-if /I not "%FRONTEND_STATUS%"=="Running" if /I not "%FRONTEND_STATUS%"=="Already running" echo Check the frontend terminal or port 5173 for startup errors.
+if /I not "!BACKEND_STATUS!"=="Running" if /I not "!BACKEND_STATUS!"=="Already running" (
+    echo [Backend Issue] !BACKEND_DETAIL!
+    echo   Troubleshooting:
+    echo   - Ensure no unrelated service is using port 8000.
+    echo   - Test manually from backend\: venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    echo   - Verify health endpoint: !BACKEND_URL!/api/health
+    echo.
+)
+if /I not "!FRONTEND_STATUS!"=="Running" if /I not "!FRONTEND_STATUS!"=="Already running" (
+    echo [Frontend Issue] !FRONTEND_DETAIL!
+    echo   Troubleshooting:
+    echo   - Ensure no unrelated service is using port 5173.
+    echo   - Test manually from frontend\: npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+    echo   - Verify Vite binds to 127.0.0.1:5173 and returns HTTP 200.
+    echo.
+)
 echo Choose [2] from this menu to stop only the tracked project processes.
 echo Closing the server terminal windows also stops their servers.
 echo ============================================================
@@ -135,7 +155,7 @@ if errorlevel 1 (
 exit /b 0
 
 :CHECK_FRONTEND_DEPS
-if exist "%FRONTEND_DIR%\node_modules\vite\bin\vite.js" exit /b 0
+if exist "%FRONTEND_DIR%\node_modules\vite\bin\vite.js" if exist "%FRONTEND_DIR%\node_modules\axios\package.json" if exist "%FRONTEND_DIR%\node_modules\react\package.json" exit /b 0
 echo.
 echo Frontend dependencies are missing.
 choice /C YN /N /M "Run npm install now? [Y/N]: "
@@ -173,7 +193,7 @@ if not exist "%VENV_PY%" (
         exit /b 1
     )
 ) else (
-    "%VENV_PY%" -c "import fastapi, uvicorn, pymupdf" >nul 2>&1
+    "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf')) else 1)" >nul 2>&1
     if errorlevel 1 (
         echo Required FastAPI packages are missing; installing requirements...
         "%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements.txt"
@@ -188,10 +208,33 @@ exit /b 0
 :START_SERVERS
 set "EXPECTED_BACKEND_SCRIPT=uvicorn app.main:app"
 set "EXPECTED_FRONTEND_SCRIPT=%FRONTEND_DIR%\node_modules\vite\bin\vite.js"
-for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='SilentlyContinue'; $client=[Net.Http.HttpClient]::new(); $client.Timeout=[TimeSpan]::FromMilliseconds(300); function Get-ReadyFlags { $b=$client.GetAsync('http://127.0.0.1:8000/api/health',[Net.Http.HttpCompletionOption]::ResponseHeadersRead); $f=$client.GetAsync('http://127.0.0.1:5173',[Net.Http.HttpCompletionOption]::ResponseHeadersRead); try{[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($b,$f),300)}catch{}; $flags=0; if($b.IsCompleted -and !$b.IsFaulted -and !$b.IsCanceled){$r=$b.Result;if($r.StatusCode -eq 200){$flags+=1};$r.Dispose()}; if($f.IsCompleted -and !$f.IsFaulted -and !$f.IsCanceled){$r=$f.Result;if($r.StatusCode -eq 200){$flags+=2};$r.Dispose()}; return $flags }; function Test-ListeningPort([int]$port) { $tcp=[Net.Sockets.TcpClient]::new(); try{$pending=$tcp.BeginConnect('127.0.0.1',$port,$null,$null); return ($pending.AsyncWaitHandle.WaitOne(150) -and $tcp.Connected)}catch{return $false}finally{$tcp.Close()} }; function Test-TrackedProcess([string]$path,[string]$exe,[string]$needle) { if(!(Test-Path -LiteralPath $path)){return $false}; $id=0; $raw=Get-Content -LiteralPath $path -Raw; if(![int]::TryParse($raw.Trim(),[ref]$id)){$id=0}; $p=$null; if($id -gt 0){$p=Get-CimInstance Win32_Process -Filter ('ProcessId = '+$id)}; $valid=$false; if($p -and $p.ExecutablePath -ieq $exe -and $p.CommandLine -and $p.CommandLine.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0){$valid=$true}; if(!$valid){Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue}; return $valid }; $flags=Get-ReadyFlags; $backendState='Starting'; $frontendState='Starting';  if($flags -band 1){$backendState='Already running'}else{$owned=Test-TrackedProcess $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT; if($owned){$backendState='Starting'}elseif(Test-ListeningPort 8000){$backendState='Port in use'}else{try{$p=Start-Process -FilePath $env:VENV_PY -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' -WorkingDirectory $env:BACKEND_DIR -WindowStyle Normal -PassThru; Set-Content -LiteralPath $env:BACKEND_PID_FILE -Value $p.Id -Encoding ascii;$backendState='Starting'}catch{$backendState='Failed to start'}}}; if($flags -band 2){$frontendState='Already running'}else{$owned=Test-TrackedProcess $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT; if($owned){$frontendState='Starting'}elseif(Test-ListeningPort 5173){$frontendState='Port in use'}else{try{$viteArgs='"'+$env:EXPECTED_FRONTEND_SCRIPT+'" --host 0.0.0.0 --port 5173';$p=Start-Process -FilePath $env:NODE_EXE -ArgumentList $viteArgs -WorkingDirectory $env:FRONTEND_DIR -WindowStyle Normal -PassThru;Set-Content -LiteralPath $env:FRONTEND_PID_FILE -Value $p.Id -Encoding ascii;$frontendState='Starting'}catch{$frontendState='Failed to start'}}}; $clock=[Diagnostics.Stopwatch]::StartNew(); while($clock.Elapsed.TotalSeconds -lt 15){$flags=Get-ReadyFlags;if(($flags -band 1) -and $backendState -ne 'Already running'){$backendState='Running'};if($flags -band 2){if($frontendState -ne 'Already running'){$frontendState='Running'}};if(($flags -band 1) -and ($flags -band 2)){break};Start-Sleep -Milliseconds 200};if($backendState -eq 'Starting'){$backendState='Timed out after 15 seconds'};if($frontendState -eq 'Starting'){$frontendState='Timed out after 15 seconds'};$client.Dispose();[Console]::Out.WriteLine(('RESULT|{0}|{1}' -f $backendState,$frontendState))"`) do if "%%A"=="RESULT" (set "BACKEND_STATUS=%%B"&set "FRONTEND_STATUS=%%C")
-if /I "%FRONTEND_STATUS%"=="Running" start "" "%FRONTEND_URL%"
-if /I "%FRONTEND_STATUS%"=="Already running" start "" "%FRONTEND_URL%"
+set "STATUS_FILE=%TEMP%\resumeai-status-%RANDOM%-%RANDOM%.tmp"
+if exist "%STATUS_FILE%" del "%STATUS_FILE%" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_PATH); $m=[regex]::Match($c,'(?s)#PS_START_SERVERS\r?\n(.*?)\r?\n#PS_END_SERVERS'); Invoke-Expression $m.Groups[1].Value"
+if exist "%STATUS_FILE%" (
+    for /f "usebackq tokens=1-7 delims=|" %%A in ("%STATUS_FILE%") do if "%%A"=="RESULT" (
+        set "BACKEND_STATUS=%%B"
+        set "FRONTEND_STATUS=%%C"
+        set "BROWSER_OPENED=%%D"
+        set "BACKEND_DETAIL=%%E"
+        set "FRONTEND_DETAIL=%%F"
+        set "STARTUP_ELAPSED=%%G"
+    )
+    del "%STATUS_FILE%" >nul 2>&1
+)
+if "!BROWSER_OPENED!"=="0" (
+    if /I "!FRONTEND_STATUS!"=="Running" call :OPEN_BROWSER
+    if /I "!FRONTEND_STATUS!"=="Already running" call :OPEN_BROWSER
+)
 exit /b 0
+
+:OPEN_BROWSER
+start "" "%FRONTEND_URL%"
+if errorlevel 1 (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:FRONTEND_URL" >nul 2>&1
+)
+exit /b 0
+
 :STOP_TRACKED
 if not exist "%PID_FILE%" (
     echo No tracked %PROCESS_KIND% process was found.
@@ -204,7 +247,7 @@ if not defined CHECK_PID (
     echo Removed an empty %PROCESS_KIND% process marker.
     exit /b 0
 )
-powershell -NoProfile -Command "$procId=[int]$env:CHECK_PID; $p=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $procId) -ErrorAction SilentlyContinue; $valid=$false; if($p -and $p.ExecutablePath -ieq $env:EXPECTED_EXE -and $p.CommandLine -like ('*' + $env:EXPECTED_SCRIPT + '*')){$valid=$true}; if($valid){& taskkill.exe /PID $procId /T /F | Out-Null; Remove-Item -LiteralPath $env:PID_FILE -Force -ErrorAction SilentlyContinue; exit 0}; Remove-Item -LiteralPath $env:PID_FILE -Force -ErrorAction SilentlyContinue; exit 1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_PATH); $m=[regex]::Match($c,'(?s)#PS_START_STOP\r?\n(.*?)\r?\n#PS_END_STOP'); Invoke-Expression $m.Groups[1].Value"
 if errorlevel 1 (
     echo %PROCESS_KIND% marker was stale or did not match this project; no unrelated process was stopped.
 ) else (
@@ -216,3 +259,349 @@ exit /b 0
 echo.
 pause
 goto :MENU
+
+#PS_START_SERVERS
+$ErrorActionPreference = 'SilentlyContinue'
+$overallClock = [Diagnostics.Stopwatch]::StartNew()
+Add-Type -AssemblyName System.Net.Http
+$backendHealthUrl = $env:BACKEND_URL + '/api/health'
+$frontendUrl = $env:FRONTEND_URL
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.UseProxy = $false
+$client = [Net.Http.HttpClient]::new($handler)
+$client.Timeout = [TimeSpan]::FromMilliseconds(1500)
+
+function Sanitize-Field([string]$value) {
+    if (!$value) { return 'OK' }
+    return $value.Replace('|', '/').Replace('(', '[').Replace(')', ']').Replace("`r", ' ').Replace("`n", ' ').Trim()
+}
+
+function Get-ReadyFlags([bool]$checkB, [bool]$checkF) {
+    $b = $null; $f = $null; $tasks = @()
+    if ($checkB) {
+        $b = $client.GetAsync($backendHealthUrl, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+        $tasks += $b
+    }
+    if ($checkF) {
+        $f = $client.GetAsync($frontendUrl, [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+        $tasks += $f
+    }
+    if ($tasks.Count -gt 0) {
+        try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$tasks, 1500) } catch {}
+    }
+    $flags = 0
+    if ($b -and $b.IsCompleted -and !$b.IsFaulted -and !$b.IsCanceled) {
+        $r = $b.Result; if ($r.StatusCode -eq 200) { $flags += 1 }; $r.Dispose()
+    }
+    if ($f -and $f.IsCompleted -and !$f.IsFaulted -and !$f.IsCanceled) {
+        $r = $f.Result; if ($r.StatusCode -eq 200) { $flags += 2 }; $r.Dispose()
+    }
+    return $flags
+}
+
+function Test-FrontendApp {
+    try {
+        $s = $client.GetStringAsync($frontendUrl).GetAwaiter().GetResult()
+        return ($s -and ($s.IndexOf('ResumeAI', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $s.IndexOf('/@vite/client', [StringComparison]::OrdinalIgnoreCase) -ge 0))
+    } catch { return $false }
+}
+
+function Test-BackendApp {
+    try {
+        $s = $client.GetStringAsync($backendHealthUrl).GetAwaiter().GetResult()
+        return ($s -and $s.IndexOf('AI Resume Analyzer', [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    } catch { return $false }
+}
+
+$script:ActiveListenerPorts = $null
+function Test-ListeningPort([int]$port) {
+    try {
+        if ($null -eq $script:ActiveListenerPorts) {
+            $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+            $script:ActiveListenerPorts = @{}
+            foreach ($ep in $listeners) { $script:ActiveListenerPorts[$ep.Port] = $true }
+        }
+        return $script:ActiveListenerPorts.ContainsKey($port)
+    } catch {}
+    foreach ($ip in @('127.0.0.1', '::1')) {
+        $af = if ($ip -eq '::1') { [Net.Sockets.AddressFamily]::InterNetworkV6 } else { [Net.Sockets.AddressFamily]::InterNetwork }
+        $tcp = [Net.Sockets.TcpClient]::new($af)
+        try {
+            $pending = $tcp.BeginConnect([Net.IPAddress]::Parse($ip), $port, $null, $null)
+            if ($pending.AsyncWaitHandle.WaitOne(150) -and $tcp.Connected) { return $true }
+        } catch {} finally { $tcp.Close() }
+    }
+    return $false
+}
+
+$script:ProcCache = $null
+function Get-ProcCache {
+    if ($null -eq $script:ProcCache) {
+        $script:ProcCache = @{}
+        try {
+            $rows = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'node.exe' OR Name = 'cmd.exe'" -ErrorAction Stop
+            foreach ($r in $rows) { $script:ProcCache[[int]$r.ProcessId] = $r }
+        } catch {}
+    }
+    return $script:ProcCache
+}
+
+function Get-PortOwnerInfo([int]$port) {
+    try {
+        $lines = & netstat.exe -ano -p tcp 2>$null
+        foreach ($line in $lines) {
+            if ($line -match "^\s*TCP\s+\S+:$port\s+\S+\s+LISTENING\s+(\d+)\s*$") {
+                $ownerPid = [int]$matches[1]
+                if ($ownerPid -gt 0) {
+                    $gp = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+                    $cache = Get-ProcCache
+                    $cim = $cache[$ownerPid]
+                    if (!$cim) {
+                        try { $cim = Get-CimInstance Win32_Process -Filter ("ProcessId = $ownerPid") -ErrorAction Stop } catch {}
+                    }
+                    return [pscustomobject]@{
+                        Id = $ownerPid
+                        Name = if ($gp) { $gp.ProcessName } else { 'process' }
+                        Path = if ($gp -and $gp.Path) { $gp.Path } elseif ($cim) { $cim.ExecutablePath } else { $null }
+                        CommandLine = if ($cim) { $cim.CommandLine } else { $null }
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Get-ActiveTrackedPid([string]$path, [string]$exe, [string]$needle, [string]$altExe, [string]$altNeedle) {
+    if (!(Test-Path -LiteralPath $path)) { return 0 }
+    $id = 0
+    $raw = Get-Content -LiteralPath $path -Raw
+    if (!$raw -or ![int]::TryParse($raw.Trim(), [ref]$id)) { $id = 0 }
+    $gp = if ($id -gt 0) { Get-Process -Id $id -ErrorAction SilentlyContinue } else { $null }
+    if (!$gp) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        return 0
+    }
+    $valid = $false
+    $cache = Get-ProcCache
+    $p = $cache[$id]
+    if ($p -and $p.CommandLine) {
+        if ($p.ExecutablePath -ieq $exe -and $p.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $valid = $true }
+        elseif ($altExe -and $p.ExecutablePath -ieq $altExe -and $p.CommandLine.IndexOf($altNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $valid = $true }
+    } elseif ($cache.Count -eq 0) {
+        $ft = (Get-Item -LiteralPath $path).LastWriteTimeUtc
+        if (($gp.Path -ieq $exe -or ($altExe -and $gp.Path -ieq $altExe)) -and [Math]::Abs(($gp.StartTime.ToUniversalTime() - $ft).TotalSeconds) -lt 10) {
+            $valid = $true
+        }
+    }
+    if (!$valid) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        return 0
+    }
+    return $id
+}
+
+function Test-ProjectProcessRunning([string]$procName, [string]$needleA, [string]$needleB) {
+    $cache = Get-ProcCache
+    foreach ($p in $cache.Values) {
+        if ($p.Name -ieq $procName -and $p.CommandLine -and $p.CommandLine.IndexOf($needleA, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $p.CommandLine.IndexOf($needleB, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Open-FrontendBrowser {
+    try {
+        $psi = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, ('/c start "" "' + $frontendUrl + '"'))
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $bp = [Diagnostics.Process]::Start($psi)
+        if ($bp -and $bp.WaitForExit(4000) -and $bp.ExitCode -eq 0) { return $true }
+    } catch {}
+    try {
+        Start-Process -FilePath $frontendUrl -ErrorAction Stop
+        return $true
+    } catch { return $false }
+}
+
+$backendPortOpen = Test-ListeningPort 8000
+$frontendPortOpen = Test-ListeningPort 5173
+$flags = Get-ReadyFlags $backendPortOpen $frontendPortOpen
+$backendState = 'Starting'; $frontendState = 'Starting'
+$backendDetail = 'OK'; $frontendDetail = 'OK'
+$backendProc = $null; $frontendProc = $null
+
+if ($backendPortOpen) {
+    $trackedB = (Get-ActiveTrackedPid $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT '' '') -gt 0
+    $isProjB = $trackedB -or (Test-ProjectProcessRunning 'python.exe' 'uvicorn' 'app.main:app')
+    $ownerB = $null
+    if (!$isProjB) {
+        $ownerB = Get-PortOwnerInfo 8000
+        if ($ownerB -and (($ownerB.Path -ieq $env:VENV_PY) -or ($ownerB.CommandLine -and $ownerB.CommandLine.IndexOf('uvicorn', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $ownerB.CommandLine.IndexOf('app.main:app', [StringComparison]::OrdinalIgnoreCase) -ge 0))) {
+            $isProjB = $true
+        }
+    }
+    if (($flags -band 1) -and ($isProjB -or (Test-BackendApp))) {
+        $backendState = 'Already running'
+    } elseif ($isProjB) {
+        $backendState = 'Starting'
+    } else {
+        $backendState = 'Port in use'
+        if ($ownerB) {
+            $backendDetail = "Port 8000 is already occupied by $($ownerB.Name) [PID $($ownerB.Id)]."
+        } else {
+            $backendDetail = 'Port 8000 is already occupied by another process.'
+        }
+    }
+} else {
+    $ownedIdB = Get-ActiveTrackedPid $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT '' ''
+    if ($ownedIdB -gt 0) {
+        $backendProc = Get-Process -Id $ownedIdB -ErrorAction SilentlyContinue
+        $backendState = 'Starting'
+    } else {
+        try {
+            $backendProc = Start-Process -FilePath $env:VENV_PY -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' -WorkingDirectory $env:BACKEND_DIR -WindowStyle Normal -PassThru
+            Set-Content -LiteralPath $env:BACKEND_PID_FILE -Value $backendProc.Id -Encoding ascii
+            $backendState = 'Starting'
+        } catch {
+            $backendState = 'Failed to start'
+            $backendDetail = 'Unable to launch backend: ' + $_.Exception.Message
+        }
+    }
+}
+
+if ($frontendPortOpen) {
+    $trackedF = (Get-ActiveTrackedPid $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT $env:ComSpec 'ResumeAI Frontend') -gt 0
+    $isProjF = $trackedF -or (Test-ProjectProcessRunning 'node.exe' 'vite' $env:FRONTEND_DIR) -or (Test-ProjectProcessRunning 'cmd.exe' 'ResumeAI Frontend' 'npm.cmd')
+    $ownerF = $null
+    if (!$isProjF) {
+        $ownerF = Get-PortOwnerInfo 5173
+        if ($ownerF -and $ownerF.CommandLine -and ($ownerF.CommandLine.IndexOf('vite', [StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($ownerF.CommandLine.IndexOf($env:FRONTEND_DIR, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            $isProjF = $true
+        }
+    }
+    if (($flags -band 2) -and ($isProjF -or (Test-FrontendApp))) {
+        $frontendState = 'Already running'
+    } elseif ($isProjF) {
+        $frontendState = 'Starting'
+    } else {
+        $frontendState = 'Port in use'
+        if ($ownerF) {
+            $frontendDetail = "Port 5173 is already occupied by $($ownerF.Name) [PID $($ownerF.Id)]."
+        } else {
+            $frontendDetail = 'Port 5173 is already occupied by another process.'
+        }
+    }
+} else {
+    $ownedIdF = Get-ActiveTrackedPid $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT $env:ComSpec 'ResumeAI Frontend'
+    if ($ownedIdF -gt 0) {
+        $frontendProc = Get-Process -Id $ownedIdF -ErrorAction SilentlyContinue
+        $frontendState = 'Starting'
+    } else {
+        try {
+            $npmArgs = '/c title ResumeAI Frontend && "' + $env:NPM_CMD + '" run dev -- --host 127.0.0.1 --port 5173 --strictPort'
+            $frontendProc = Start-Process -FilePath $env:ComSpec -ArgumentList $npmArgs -WorkingDirectory $env:FRONTEND_DIR -WindowStyle Normal -PassThru
+            Set-Content -LiteralPath $env:FRONTEND_PID_FILE -Value $frontendProc.Id -Encoding ascii
+            $frontendState = 'Starting'
+        } catch {
+            $frontendState = 'Failed to start'
+            $frontendDetail = 'Unable to launch frontend: ' + $_.Exception.Message
+        }
+    }
+}
+
+$browserOpened = 0
+if ($frontendState -eq 'Already running') {
+    if (Open-FrontendBrowser) { $browserOpened = 1 }
+}
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while (($clock.Elapsed.TotalSeconds -lt 20) -and (($backendState -eq 'Starting') -or ($frontendState -eq 'Starting'))) {
+    if ($backendState -eq 'Starting' -and $backendProc -and $backendProc.HasExited) {
+        $backendState = 'Failed to start'
+        $backendDetail = "Backend process exited with code $($backendProc.ExitCode)."
+        Remove-Item -LiteralPath $env:BACKEND_PID_FILE -Force -ErrorAction SilentlyContinue
+    }
+    if ($frontendState -eq 'Starting' -and $frontendProc -and $frontendProc.HasExited) {
+        $frontendState = 'Failed to start'
+        $frontendDetail = "Frontend process exited with code $($frontendProc.ExitCode)."
+        Remove-Item -LiteralPath $env:FRONTEND_PID_FILE -Force -ErrorAction SilentlyContinue
+    }
+    if (($backendState -ne 'Starting') -and ($frontendState -ne 'Starting')) { break }
+    $flags = Get-ReadyFlags ($backendState -eq 'Starting') ($frontendState -eq 'Starting')
+    if (($backendState -eq 'Starting') -and ($flags -band 1)) { $backendState = 'Running' }
+    if (($frontendState -eq 'Starting') -and ($flags -band 2)) {
+        $frontendState = 'Running'
+        if ($browserOpened -eq 0) {
+            if (Open-FrontendBrowser) { $browserOpened = 1 }
+        }
+    }
+    if (($backendState -ne 'Starting') -and ($frontendState -ne 'Starting')) { break }
+    Start-Sleep -Milliseconds 500
+}
+
+$script:ActiveListenerPorts = $null
+if ($backendState -eq 'Starting') {
+    $backendState = 'Timed out after 20 seconds'
+    if (Test-ListeningPort 8000) {
+        $backendDetail = "Port 8000 is listening, but $backendHealthUrl did not return HTTP 200 within 20 seconds."
+    } else {
+        $backendDetail = "Backend did not bind port 8000 or return HTTP 200 at $backendHealthUrl within 20 seconds."
+    }
+}
+if ($frontendState -eq 'Starting') {
+    $frontendState = 'Timed out after 20 seconds'
+    if (Test-ListeningPort 5173) {
+        $frontendDetail = "Port 5173 is listening, but $frontendUrl did not return HTTP 200 within 20 seconds."
+    } else {
+        $frontendDetail = "Frontend did not bind port 5173 or return HTTP 200 at $frontendUrl within 20 seconds."
+    }
+}
+
+$client.Dispose()
+$handler.Dispose()
+$elapsedStr = '{0:0.00}s' -f $overallClock.Elapsed.TotalSeconds
+$resultLine = 'RESULT|{0}|{1}|{2}|{3}|{4}|{5}' -f $backendState, $frontendState, $browserOpened, (Sanitize-Field $backendDetail), (Sanitize-Field $frontendDetail), $elapsedStr
+if ($env:STATUS_FILE) {
+    [IO.File]::WriteAllText($env:STATUS_FILE, $resultLine, [Text.Encoding]::ASCII)
+} else {
+    [Console]::Out.WriteLine($resultLine)
+}
+#PS_END_SERVERS
+
+#PS_START_STOP
+$procId = 0
+if ([int]::TryParse(($env:CHECK_PID + '').Trim(), [ref]$procId) -and $procId -gt 0) {
+    $gp = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($gp) {
+        $valid = $false
+        try {
+            $p = Get-CimInstance Win32_Process -Filter ("ProcessId = $procId") -ErrorAction Stop
+            if ($p -and $p.CommandLine) {
+                if ($p.ExecutablePath -ieq $env:EXPECTED_EXE -and $p.CommandLine -like ('*' + $env:EXPECTED_SCRIPT + '*')) {
+                    $valid = $true
+                } elseif ($env:PROCESS_KIND -eq 'frontend' -and $p.ExecutablePath -ieq $env:ComSpec -and $p.CommandLine -like '*ResumeAI Frontend*npm.cmd*run dev*') {
+                    $valid = $true
+                }
+            }
+        } catch {
+            $ft = (Get-Item -LiteralPath $env:PID_FILE).LastWriteTimeUtc
+            if (($gp.Path -ieq $env:EXPECTED_EXE -or ($env:PROCESS_KIND -eq 'frontend' -and $gp.Path -ieq $env:ComSpec)) -and [Math]::Abs(($gp.StartTime.ToUniversalTime() - $ft).TotalSeconds) -lt 10) {
+                $valid = $true
+            }
+        }
+        if ($valid) {
+            & taskkill.exe /PID $procId /T /F 2>$null | Out-Null
+            Start-Sleep -Milliseconds 200
+            if (Get-Process -Id $procId -ErrorAction SilentlyContinue) {
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -LiteralPath $env:PID_FILE -Force -ErrorAction SilentlyContinue
+            exit 0
+        }
+    }
+}
+Remove-Item -LiteralPath $env:PID_FILE -Force -ErrorAction SilentlyContinue
+exit 1
+#PS_END_STOP
