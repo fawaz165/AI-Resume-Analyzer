@@ -1,8 +1,8 @@
 # AI Resume Analyzer & Job Matching System
 
-AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive resume workspace, in-memory PDF text extraction, regex-based technical skill extraction, job-description input, and a FastAPI health service. Job matching, semantic similarity, and AI recommendations are planned features.
+AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive resume workspace, in-memory PDF text extraction, regex-based technical skill extraction, deterministic skill-based resume–job matching, job-description input, and a FastAPI health service. Semantic similarity, ATS scoring, and AI recommendations are planned features.
 
-> **Current status:** PDF text extraction and regex-based technical skill extraction are implemented. Resume–job matching, semantic similarity, and AI recommendations remain planned and are not implemented.
+> **Current status:** PDF text extraction, regex-based technical skill extraction, and skill-based resume–job description matching are implemented. Semantic similarity, ATS scoring, and AI recommendations remain planned and are not implemented.
 
 ## Problem statement
 
@@ -25,14 +25,13 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 - Job-description text entry, character counter, clear action, and sample description.
 - In-memory extraction of selectable text from every page of a PDF, with filename, page count, and character count.
 - Regex-based technical skill extraction across programming languages, frameworks, AI/ML, databases, cloud, DevOps, and networking with alias normalization and deduplication.
-- Categorized skill chips and expandable extracted-text preview with clear parser loading, success, and error states.
+- Categorized skill chips, technical skill match percentage, matched/missing skill breakdowns, and expandable extracted-text preview with clear parser loading, success, and error states.
 - Live backend health check through the FastAPI `/api/health` endpoint.
 - Windows launcher with start, stop, and exit options (`start_project.bat`).
 
 ### Planned
 
-- Resume–job match score.
-- Skills overlap and missing-skills analysis.
+- Semantic similarity and weighted relevance scoring.
 - ATS keyword coverage.
 - Experience and education relevance.
 - Tailored resume improvement recommendations and AI insights.
@@ -48,12 +47,12 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 
 ## System architecture
 
-The React single-page application collects a resume file and job description in the browser. Axios sends the selected PDF to the FastAPI parser, which reads it in memory with PyMuPDF, extracts categorized technical skills with regex patterns, and returns the text, skills, and metadata. The frontend also calls the health endpoint to show whether the backend is reachable. No resume–job matching is performed yet.
+The React single-page application collects a resume file and job description in the browser. Axios sends both to the FastAPI parser, which reads the PDF in memory with PyMuPDF, extracts categorized technical skills from the resume and job description with regex patterns, computes matched/missing skills and a percentage match score, and returns the results. The frontend also calls the health endpoint to show whether the backend is reachable.
 
 ```text
 Browser (React + Vite)
   ├── Resume selection and job description form
-  ├── Axios PDF upload ─────────────────┐
+  ├── Axios PDF + JD upload ────────────┐
   └── Axios health check ───────────────┤
                                         ▼
                                FastAPI application
@@ -61,7 +60,8 @@ Browser (React + Vite)
                                ├── GET /api/health
                                └── POST /api/resumes/parse
                                       ├── PyMuPDF (in-memory)
-                                      └── Regex skill extractor
+                                      ├── Regex skill extractor
+                                      └── Job skill matcher
 ```
 
 ## Project structure
@@ -75,6 +75,7 @@ AI-Resume-Analyzer/
 │   │   │   ├── health.py
 │   │   │   └── resumes.py     # PDF parsing endpoint
 │   │   ├── services/
+│   │   │   ├── job_matcher.py
 │   │   │   ├── resume_parser.py
 │   │   │   └── skill_extractor.py
 │   │   ├── utils/             # Shared backend helpers
@@ -83,6 +84,7 @@ AI-Resume-Analyzer/
 │   ├── requirements-dev.txt
 │   ├── .env.example
 │   └── tests/
+│       ├── test_job_matcher.py
 │       ├── test_resume_parser.py
 │       └── test_skill_extractor.py
 ├── frontend/
@@ -180,20 +182,21 @@ Local URLs:
 1. Open the frontend at `http://localhost:5173`.
 2. Select or drag a PDF resume (maximum 5 MB) into the resume area.
 3. Paste a job description, or load the sample description.
-4. Select **Analyze my resume**. The frontend sends the PDF to the parser and shows its filename, page count, character count, categorized technical skill chips, and an expandable extracted-text preview.
+4. Select **Analyze my resume**. The frontend sends the PDF and job description to the parser and shows its filename, page count, character count, technical skill match score, matched and missing skills by category, extracted resume skills, and an expandable extracted-text preview.
 5. Use the backend status card to check the real API health endpoint.
 
-The current version extracts PDF text and technical skills from the resume, but does not calculate a match score or compare the resume with the job description.
+The current version compares normalized technical skills extracted from the resume and job description; it does not yet perform semantic similarity or ATS scoring.
 
-## PDF parsing & skill extraction API
+## PDF parsing & job matching API
 
-`POST /api/resumes/parse` accepts one multipart form field named `file` and returns extracted text, categorized technical skills, `skill_count`, and metadata. The maximum upload size is 5 MB. Only `.pdf` uploads with a PDF signature that PyMuPDF can open are accepted. Empty, corrupt, password-protected, unsupported, and no-text PDFs return a clear error. Scanned or image-only PDFs are not OCR processed; upload a text-based PDF instead.
+`POST /api/resumes/parse` accepts a required multipart form field `file` and an optional `job_description` multipart form field. It returns extracted text, categorized resume technical skills, `skill_count`, and—when `job_description` is provided—`match_score`, `matched_skills`, `missing_skills`, and related counts. If no recognized technical skills are found in `job_description` (or `job_description` is omitted), `match_score` is `null`. The maximum upload size is 5 MB. Only `.pdf` uploads with a PDF signature that PyMuPDF can open are accepted. Empty, corrupt, password-protected, unsupported, and no-text PDFs return a clear error. Scanned or image-only PDFs are not OCR processed; upload a text-based PDF instead.
 
 Example request:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/resumes/parse \
-  -F "file=@sample_resume.pdf"
+  -F "file=@sample_resume.pdf" \
+  -F "job_description=Looking for Python, FastAPI, PostgreSQL, and React."
 ```
 
 Example success response:
@@ -212,6 +215,21 @@ Example success response:
     "DevOps": ["Docker"]
   },
   "skill_count": 6,
+  "match_score": 100.0,
+  "matched_skills": {
+    "Programming Languages": ["Python"],
+    "Frameworks & Libraries": ["FastAPI", "React"],
+    "Databases": ["PostgreSQL"]
+  },
+  "missing_skills": {},
+  "matched_skill_count": 4,
+  "missing_skill_count": 0,
+  "job_skills": {
+    "Programming Languages": ["Python"],
+    "Frameworks & Libraries": ["FastAPI", "React"],
+    "Databases": ["PostgreSQL"]
+  },
+  "job_skill_count": 4,
   "message": "Resume text extracted successfully."
 }
 ```
@@ -227,7 +245,7 @@ Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsup
 
 ## Matching algorithm overview
 
-The intended matching pipeline will extract structured text from a resume and job description, normalize the content, identify skills and relevant terms, and compare semantic representations to estimate alignment. It can then explain matched skills, missing requirements, and keyword coverage. The specific models, scoring weights, and evaluation approach remain to be selected and validated. **No matching algorithm or NLP model is implemented in the current foundation.**
+The current version extracts normalized technical skills from both the resume and job description using regex patterns and calculates `match_score = matched unique job skills / total unique recognized job skills × 100` (returning `null` when no recognized job skills exist), alongside category-grouped `matched_skills` and `missing_skills`. **Semantic similarity, weighted ATS scoring, and LLM-based recommendations remain planned and are not implemented yet.**
 
 ## Screenshots
 

@@ -14,9 +14,12 @@ export async function checkHealth() {
   }
 }
 
-export async function parseResume(file) {
+export async function parseResume(file, jobDescription = '') {
   const formData = new FormData()
   formData.append('file', file)
+  if (typeof jobDescription === 'string' && jobDescription.trim()) {
+    formData.append('job_description', jobDescription.trim())
+  }
 
   try {
     const response = await api.post('/api/resumes/parse', formData, { timeout: 60000 })
