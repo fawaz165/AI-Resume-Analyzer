@@ -131,10 +131,15 @@ if not defined NPM_CMD (
     exit /b 1
 )
 "%NODE_EXE%" --version
-call "%NPM_CMD%" --version
-if errorlevel 1 (
-    echo ERROR: npm could not run. Check the Node.js installation.
-    exit /b 1
+for %%I in ("%NPM_CMD%") do set "NPM_DIR=%%~dpI"
+if not exist "%NPM_DIR%node_modules\npm\bin\npm-cli.js" (
+    call "%NPM_CMD%" --version
+    if errorlevel 1 (
+        echo ERROR: npm could not run. Check the Node.js installation.
+        exit /b 1
+    )
+) else (
+    echo npm available: %NPM_CMD%
 )
 
 echo Checking Python 3...
@@ -193,6 +198,7 @@ if not exist "%VENV_PY%" (
         exit /b 1
     )
 ) else (
+    if exist "%BACKEND_DIR%\venv\Lib\site-packages\fastapi\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\uvicorn\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\fitz\__init__.py" exit /b 0
     "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf')) else 1)" >nul 2>&1
     if errorlevel 1 (
         echo Required FastAPI packages are missing; installing requirements...
@@ -433,25 +439,29 @@ $backendDetail = 'OK'; $frontendDetail = 'OK'
 $backendProc = $null; $frontendProc = $null
 
 if ($backendPortOpen) {
-    $trackedB = (Get-ActiveTrackedPid $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT '' '') -gt 0
-    $isProjB = $trackedB -or (Test-ProjectProcessRunning 'python.exe' 'uvicorn' 'app.main:app')
-    $ownerB = $null
-    if (!$isProjB) {
-        $ownerB = Get-PortOwnerInfo 8000
-        if ($ownerB -and (($ownerB.Path -ieq $env:VENV_PY) -or ($ownerB.CommandLine -and $ownerB.CommandLine.IndexOf('uvicorn', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $ownerB.CommandLine.IndexOf('app.main:app', [StringComparison]::OrdinalIgnoreCase) -ge 0))) {
-            $isProjB = $true
-        }
-    }
-    if (($flags -band 1) -and ($isProjB -or (Test-BackendApp))) {
+    if (($flags -band 1) -and (Test-BackendApp)) {
         $backendState = 'Already running'
-    } elseif ($isProjB) {
-        $backendState = 'Starting'
     } else {
-        $backendState = 'Port in use'
-        if ($ownerB) {
-            $backendDetail = "Port 8000 is already occupied by $($ownerB.Name) [PID $($ownerB.Id)]."
+        $trackedB = (Get-ActiveTrackedPid $env:BACKEND_PID_FILE $env:VENV_PY $env:EXPECTED_BACKEND_SCRIPT '' '') -gt 0
+        $isProjB = $trackedB -or (Test-ProjectProcessRunning 'python.exe' 'uvicorn' 'app.main:app')
+        $ownerB = $null
+        if (!$isProjB) {
+            $ownerB = Get-PortOwnerInfo 8000
+            if ($ownerB -and (($ownerB.Path -ieq $env:VENV_PY) -or ($ownerB.CommandLine -and $ownerB.CommandLine.IndexOf('uvicorn', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $ownerB.CommandLine.IndexOf('app.main:app', [StringComparison]::OrdinalIgnoreCase) -ge 0))) {
+                $isProjB = $true
+            }
+        }
+        if (($flags -band 1) -and $isProjB) {
+            $backendState = 'Already running'
+        } elseif ($isProjB) {
+            $backendState = 'Starting'
         } else {
-            $backendDetail = 'Port 8000 is already occupied by another process.'
+            $backendState = 'Port in use'
+            if ($ownerB) {
+                $backendDetail = "Port 8000 is already occupied by $($ownerB.Name) [PID $($ownerB.Id)]."
+            } else {
+                $backendDetail = 'Port 8000 is already occupied by another process.'
+            }
         }
     }
 } else {
@@ -472,25 +482,29 @@ if ($backendPortOpen) {
 }
 
 if ($frontendPortOpen) {
-    $trackedF = (Get-ActiveTrackedPid $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT $env:ComSpec 'ResumeAI Frontend') -gt 0
-    $isProjF = $trackedF -or (Test-ProjectProcessRunning 'node.exe' 'vite' $env:FRONTEND_DIR) -or (Test-ProjectProcessRunning 'cmd.exe' 'ResumeAI Frontend' 'npm.cmd')
-    $ownerF = $null
-    if (!$isProjF) {
-        $ownerF = Get-PortOwnerInfo 5173
-        if ($ownerF -and $ownerF.CommandLine -and ($ownerF.CommandLine.IndexOf('vite', [StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($ownerF.CommandLine.IndexOf($env:FRONTEND_DIR, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-            $isProjF = $true
-        }
-    }
-    if (($flags -band 2) -and ($isProjF -or (Test-FrontendApp))) {
+    if (($flags -band 2) -and (Test-FrontendApp)) {
         $frontendState = 'Already running'
-    } elseif ($isProjF) {
-        $frontendState = 'Starting'
     } else {
-        $frontendState = 'Port in use'
-        if ($ownerF) {
-            $frontendDetail = "Port 5173 is already occupied by $($ownerF.Name) [PID $($ownerF.Id)]."
+        $trackedF = (Get-ActiveTrackedPid $env:FRONTEND_PID_FILE $env:NODE_EXE $env:EXPECTED_FRONTEND_SCRIPT $env:ComSpec 'ResumeAI Frontend') -gt 0
+        $isProjF = $trackedF -or (Test-ProjectProcessRunning 'node.exe' 'vite' $env:FRONTEND_DIR) -or (Test-ProjectProcessRunning 'cmd.exe' 'ResumeAI Frontend' 'npm.cmd')
+        $ownerF = $null
+        if (!$isProjF) {
+            $ownerF = Get-PortOwnerInfo 5173
+            if ($ownerF -and $ownerF.CommandLine -and ($ownerF.CommandLine.IndexOf('vite', [StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($ownerF.CommandLine.IndexOf($env:FRONTEND_DIR, [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+                $isProjF = $true
+            }
+        }
+        if (($flags -band 2) -and $isProjF) {
+            $frontendState = 'Already running'
+        } elseif ($isProjF) {
+            $frontendState = 'Starting'
         } else {
-            $frontendDetail = 'Port 5173 is already occupied by another process.'
+            $frontendState = 'Port in use'
+            if ($ownerF) {
+                $frontendDetail = "Port 5173 is already occupied by $($ownerF.Name) [PID $($ownerF.Id)]."
+            } else {
+                $frontendDetail = 'Port 5173 is already occupied by another process.'
+            }
         }
     }
 } else {
