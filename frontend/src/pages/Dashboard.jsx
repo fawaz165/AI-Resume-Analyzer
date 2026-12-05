@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpRight, Check, FileSearch, Lightbulb, LoaderCircle, LockKeyhole, Sparkles, Target, WandSparkles, X } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, Check, LoaderCircle, LockKeyhole, Sparkles, Target, WandSparkles, X } from 'lucide-react'
 import ResumeUpload from '../components/ResumeUpload.jsx'
-import FeatureCard from '../components/FeatureCard.jsx'
 import AnalysisDashboard from '../components/AnalysisDashboard.jsx'
 import { parseResume } from '../services/api.js'
 
@@ -40,7 +39,7 @@ export default function Dashboard() {
     try {
       const result = await parseResume(file, description, { signal: controller.signal })
       setParsedResume(result)
-      setNotice({ type: 'success', text: result.message || 'Resume text extracted successfully.' })
+      setNotice({ type: 'success', text: 'Resume analysis completed successfully.' })
     } catch (error) {
       setNotice({ type: 'error', text: error.message || 'The resume could not be analyzed. Please try again.' })
     } finally {
@@ -65,7 +64,6 @@ export default function Dashboard() {
     {notice && <div className={`notice notice-${notice.type}`} role={notice.type === 'error' ? 'alert' : 'status'}><span className="notice-icon">{notice.type === 'error' ? <AlertCircle size={17} /> : <Sparkles size={17} />}</span><span>{notice.text}</span><button type="button" className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={16} /></button></div>}
     {parsedResume && <AnalysisDashboard parsedResume={parsedResume} />}
 
-    <section className="capabilities"><div className="capabilities-heading"><div><span className="eyebrow">COMING INTO VIEW</span><h2>A more thoughtful way forward</h2></div><span className="preview-label"><span /> A PREVIEW OF WHAT’S AHEAD</span></div><div className="feature-grid"><FeatureCard icon={Target} tone="lavender" title="Job match score" description="See how closely your experience fits the role." /><FeatureCard icon={FileSearch} tone="blue" title="Skills analysis" description="Find your strengths and uncover what’s missing." /><FeatureCard icon={Lightbulb} tone="amber" title="AI recommendations" description="Get practical ideas to make your resume stronger." /><FeatureCard icon={Sparkles} tone="mint" title="Career insights" description="Spot new ways to stand out in your job search." /></div></section>
-    <footer className="page-footer"><span>Made for the next chapter of your career.</span><span>ResumeAI <span className="footer-divider">·</span> DAY 01</span></footer>
+    <footer className="page-footer"><span>Made for the next chapter of your career.</span><span>ResumeAI <span className="footer-divider">·</span> AI-POWERED RESUME ANALYSIS</span></footer>
   </div>
 }

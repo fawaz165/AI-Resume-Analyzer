@@ -17,10 +17,10 @@ DEFAULT_OLLAMA_MODEL = "deepseek-r1:1.5b"
 DEFAULT_OLLAMA_KEEP_ALIVE = "30m"
 DEFAULT_OLLAMA_TIMEOUT = 150.0
 DEFAULT_OLLAMA_NUM_CTX = 4096
-DEFAULT_OLLAMA_NUM_PREDICT = 1536
+DEFAULT_OLLAMA_NUM_PREDICT = 512
 MAX_RESUME_CHARS = 3500
 MAX_JOB_CHARS = 2500
-MAX_RECOMMENDATIONS = 5
+MAX_RECOMMENDATIONS = 3
 
 # Serialize live Ollama requests so concurrent retries cannot pile up on Ollama's runner slot.
 _ollama_lock = threading.Lock()
@@ -164,20 +164,18 @@ def _build_prompt(
     missing_flat = flatten_skills(missing_skills)
 
     return (
-        "You are an expert technical career advisor speaking directly to the candidate (use 'you' and imperative action verbs, never 'their').\n"
-        "Write 3 to 5 specific, actionable resume improvement recommendations grounded strictly in the resume and job description below.\n"
+        "You are an expert technical career advisor speaking directly to the candidate (use 'you' and imperative verbs, never third-person 'his'/'her'/'their').\n"
+        "Write exactly 3 concise, complete, specific, and actionable recommendations based strictly on the resume and job description below.\n"
         "Strict rules:\n"
-        "1. Every bullet must be a complete, finished grammatical sentence ending with a period.\n"
-        "2. Never stop mid-sentence, leave unfinished clauses, or output placeholders.\n"
-        "3. Reference concrete skills, projects, or responsibilities from the resume and job description.\n"
-        "4. Do not invent experience, certifications, or skills the candidate does not have.\n"
-        "5. Output ONLY the 3 to 5 bullet lines starting with '- ', with no introduction or closing text.\n\n"
-        f"Scores:\n"
-        f"- Exact technical skill match: {match_score if match_score is not None else 'Unavailable'}\n"
-        f"- Semantic AI similarity: {semantic_score if semantic_score is not None else 'Unavailable'}\n"
-        f"- Overall score: {overall_score if overall_score is not None else 'Unavailable'}\n\n"
-        f"Matched skills:\n{matched_text}\n\n"
-        f"Missing job skills ({len(missing_flat)}):\n{missing_text}\n\n"
+        "1. Output ONLY 3 bullet lines starting with '- ', with no intro, numbering, or closing text.\n"
+        "2. Each bullet must be a single complete sentence (12 to 24 words) ending with a period.\n"
+        "3. Never stop mid-sentence or claim the candidate already has any skill listed under 'Missing job skills'.\n"
+        "4. Ground Bullet 1 in existing matched resume skills/projects, Bullet 2 in addressing missing job skills honestly, and Bullet 3 in tailoring resume wording to the target role.\n\n"
+        f"Scores: exact_match={match_score if match_score is not None else 'N/A'}, "
+        f"semantic_similarity={semantic_score if semantic_score is not None else 'N/A'}, "
+        f"overall={overall_score if overall_score is not None else 'N/A'}\n\n"
+        f"Candidate's matched resume skills:\n{matched_text}\n\n"
+        f"Missing job skills NOT found in resume ({len(missing_flat)}):\n{missing_text}\n\n"
         f"Resume excerpt:\n{resume_text.strip()[:MAX_RESUME_CHARS]}\n\n"
         f"Job description excerpt:\n{job_description.strip()[:MAX_JOB_CHARS]}\n"
     )
@@ -235,6 +233,7 @@ def generate_recommendations(
             "model": model,
             "prompt": prompt,
             "stream": False,
+            "think": False,
             "keep_alive": keep_alive,
             "options": {
                 "temperature": 0.3,
