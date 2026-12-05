@@ -1,11 +1,27 @@
+import asyncio
+from collections import OrderedDict
+import hashlib
+import logging
+import time
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.services.job_matcher import match_resume_to_job
+from app.services.recommendation_service import RecommendationResult, generate_recommendations
 from app.services.resume_parser import ResumeParseError, parse_resume_pdf
 from app.services.skill_extractor import extract_skills
 
+logger = logging.getLogger("resumeai.timing")
+
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
+
+# Bounded in-memory deduplication & short-TTL cache to avoid duplicate AI inference on retries.
+_CACHE_TTL_SECONDS = 600.0
+_CACHE_MAX_ENTRIES = 8
+_inflight_analyses: dict[str, asyncio.Future] = {}
+_analysis_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
 
 
 class ResumeParseResponse(BaseModel):
@@ -17,42 +33,185 @@ class ResumeParseResponse(BaseModel):
     skills: dict[str, list[str]] = Field(default_factory=dict)
     skill_count: int = 0
     match_score: float | None = None
+    semantic_score: float | None = None
+    overall_score: float | None = None
+    semantic_status: str = "skipped"
     matched_skills: dict[str, list[str]] = Field(default_factory=dict)
     missing_skills: dict[str, list[str]] = Field(default_factory=dict)
     matched_skill_count: int = 0
     missing_skill_count: int = 0
     job_skills: dict[str, list[str]] = Field(default_factory=dict)
     job_skill_count: int = 0
+    recommendations: list[str] = Field(default_factory=list)
+    recommendations_available: bool = False
+    recommendations_status: str = "skipped"
+    recommendations_message: str | None = None
+    recommendation_model: str | None = None
     message: str = "Resume text extracted successfully."
+
+
+def reset_analysis_cache() -> None:
+    """Clear in-memory analysis cache and in-flight entries (for tests)."""
+    _analysis_cache.clear()
+    _inflight_analyses.clear()
+
+
+def _build_analysis_key(extracted_text: str, job_description: str | None) -> str:
+    normalized_jd = (job_description or "").strip()
+    digest = hashlib.sha256()
+    digest.update(extracted_text.encode("utf-8", errors="ignore"))
+    digest.update(b"\x00")
+    digest.update(normalized_jd.encode("utf-8", errors="ignore"))
+    return digest.hexdigest()
+
+
+def _get_cached_analysis(key: str) -> dict | None:
+    entry = _analysis_cache.get(key)
+    if entry is None:
+        return None
+    cached_at, payload = entry
+    if (time.monotonic() - cached_at) > _CACHE_TTL_SECONDS:
+        _analysis_cache.pop(key, None)
+        return None
+    _analysis_cache.move_to_end(key)
+    return payload
+
+
+def _store_cached_analysis(key: str, payload: dict) -> None:
+    _analysis_cache[key] = (time.monotonic(), payload)
+    _analysis_cache.move_to_end(key)
+    while len(_analysis_cache) > _CACHE_MAX_ENTRIES:
+        _analysis_cache.popitem(last=False)
+
+
+async def _run_ai_pipeline(
+    extracted_text: str,
+    job_description: str | None,
+    request: Request,
+) -> dict:
+    skill_start = time.perf_counter()
+    extracted_skills = extract_skills(extracted_text)
+    skill_elapsed = time.perf_counter() - skill_start
+
+    match_start = time.perf_counter()
+    job_match = await run_in_threadpool(
+        match_resume_to_job,
+        extracted_skills.skills,
+        job_description,
+        extracted_text,
+    )
+    match_elapsed = time.perf_counter() - match_start
+
+    if await request.is_disconnected():
+        logger.warning("Client disconnected after semantic matching; skipping Ollama call.")
+        llm_result = RecommendationResult(
+            recommendations=[],
+            available=False,
+            status="skipped",
+            message="Request disconnected before LLM recommendations ran.",
+        )
+        llm_elapsed = 0.0
+    else:
+        llm_start = time.perf_counter()
+        llm_result = await run_in_threadpool(
+            generate_recommendations,
+            resume_text=extracted_text,
+            job_description=job_description,
+            matched_skills=job_match.matched_skills,
+            missing_skills=job_match.missing_skills,
+            match_score=job_match.match_score,
+            semantic_score=job_match.semantic_score,
+            overall_score=job_match.overall_score,
+        )
+        llm_elapsed = time.perf_counter() - llm_start
+
+    logger.info(
+        "AI pipeline timings: skills=%.3fs, matching=%.2fs, llm=%.2fs (status=%s)",
+        skill_elapsed,
+        match_elapsed,
+        llm_elapsed,
+        llm_result.status,
+    )
+
+    return {
+        "skills": extracted_skills.skills,
+        "skill_count": extracted_skills.skill_count,
+        "match_score": job_match.match_score,
+        "semantic_score": job_match.semantic_score,
+        "overall_score": job_match.overall_score,
+        "semantic_status": job_match.semantic_status,
+        "matched_skills": job_match.matched_skills,
+        "missing_skills": job_match.missing_skills,
+        "matched_skill_count": job_match.matched_skill_count,
+        "missing_skill_count": job_match.missing_skill_count,
+        "job_skills": job_match.job_skills,
+        "job_skill_count": job_match.job_skill_count,
+        "recommendations": llm_result.recommendations,
+        "recommendations_available": llm_result.available,
+        "recommendations_status": llm_result.status,
+        "recommendations_message": llm_result.message,
+        "recommendation_model": llm_result.model,
+    }
 
 
 @router.post(
     "/parse",
     response_model=ResumeParseResponse,
-    summary="Extract text, technical skills, and optional job match from a PDF resume",
+    summary="Extract text, technical skills, semantic match, and LLM recommendations from a PDF resume",
 )
 async def parse_resume(
+    request: Request,
     file: UploadFile = File(...),
     job_description: str | None = Form(default=None),
 ) -> ResumeParseResponse:
+    total_start = time.perf_counter()
     try:
+        pdf_start = time.perf_counter()
         parsed = await parse_resume_pdf(file)
-        extracted_skills = extract_skills(parsed.extracted_text)
-        job_match = match_resume_to_job(extracted_skills.skills, job_description)
+        pdf_elapsed = time.perf_counter() - pdf_start
+        logger.info(
+            "PDF extraction completed in %.3fs (pages=%d, chars=%d)",
+            pdf_elapsed,
+            parsed.total_pages,
+            parsed.character_count,
+        )
+
+        cache_key = _build_analysis_key(parsed.extracted_text, job_description)
+        cached = _get_cached_analysis(cache_key)
+        if cached is not None:
+            logger.info(
+                "Reusing cached analysis result (total=%.3fs) to avoid duplicate inference.",
+                time.perf_counter() - total_start,
+            )
+            analysis = cached
+        elif cache_key in _inflight_analyses:
+            logger.info("Coalescing duplicate concurrent analysis request onto in-flight inference.")
+            analysis = await asyncio.shield(_inflight_analyses[cache_key])
+        else:
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future = loop.create_future()
+            _inflight_analyses[cache_key] = future
+            try:
+                analysis = await _run_ai_pipeline(parsed.extracted_text, job_description, request)
+                # Cache completed runs (skip caching transient LLM timeouts/unavailable runs so a manual retry can succeed).
+                has_jd = bool(job_description and job_description.strip())
+                if not has_jd or analysis["recommendations_status"] in ("available", "skipped"):
+                    _store_cached_analysis(cache_key, analysis)
+                future.set_result(analysis)
+            except Exception as exc:
+                if not future.done():
+                    future.set_exception(exc)
+                raise
+            finally:
+                _inflight_analyses.pop(cache_key, None)
+
+        logger.info("Total /api/resumes/parse request completed in %.2fs", time.perf_counter() - total_start)
         return ResumeParseResponse(
             filename=parsed.filename,
             total_pages=parsed.total_pages,
             character_count=parsed.character_count,
             extracted_text=parsed.extracted_text,
-            skills=extracted_skills.skills,
-            skill_count=extracted_skills.skill_count,
-            match_score=job_match.match_score,
-            matched_skills=job_match.matched_skills,
-            missing_skills=job_match.missing_skills,
-            matched_skill_count=job_match.matched_skill_count,
-            missing_skill_count=job_match.missing_skill_count,
-            job_skills=job_match.job_skills,
-            job_skill_count=job_match.job_skill_count,
+            **analysis,
         )
     except ResumeParseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

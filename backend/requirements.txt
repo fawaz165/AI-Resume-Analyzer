@@ -2,3 +2,5 @@ fastapi
 uvicorn[standard]
 python-multipart
 PyMuPDF>=1.24,<2
+sentence-transformers
+scikit-learn

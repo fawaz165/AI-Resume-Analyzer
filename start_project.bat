@@ -8,6 +8,9 @@ set "FRONTEND_DIR=%PROJECT_ROOT%frontend"
 set "BACKEND_DIR=%PROJECT_ROOT%backend"
 set "FRONTEND_URL=http://127.0.0.1:5173"
 set "BACKEND_URL=http://127.0.0.1:8000"
+set "OLLAMA_URL=http://127.0.0.1:11434"
+set "OLLAMA_MODEL=deepseek-r1:1.5b"
+set "OLLAMA_KEEP_ALIVE=30m"
 set "BACKEND_PID_FILE=%PROJECT_ROOT%.resumeai-backend.pid"
 set "FRONTEND_PID_FILE=%PROJECT_ROOT%.resumeai-frontend.pid"
 set "VENV_PY=%BACKEND_DIR%\venv\Scripts\python.exe"
@@ -41,6 +44,7 @@ call :CHECK_FRONTEND_DEPS
 if errorlevel 1 goto :ACTION_DONE
 call :CHECK_BACKEND_DEPS
 if errorlevel 1 goto :ACTION_DONE
+call :CHECK_OLLAMA
 
 echo.
 echo Starting servers and checking readiness (maximum 20 seconds)...
@@ -56,9 +60,28 @@ echo.
 echo ============================================================
 echo Frontend: !FRONTEND_URL!  [!FRONTEND_STATUS!]
 echo Backend:  !BACKEND_URL!  [!BACKEND_STATUS!]
+echo Ollama:   !OLLAMA_URL!  [!OLLAMA_STATUS!]
+echo Model:    !OLLAMA_MODEL!  [!OLLAMA_MODEL_STATUS!]
 echo API docs: !BACKEND_URL!/docs
 echo Readiness check time: !STARTUP_ELAPSED!
 echo.
+if /I not "!OLLAMA_STATUS!"=="Running" if /I not "!OLLAMA_STATUS!"=="Already running" (
+    echo [Ollama Error] !OLLAMA_DETAIL!
+    echo   Troubleshooting:
+    echo   - Install Ollama for Windows from https://ollama.com/download
+    echo   - Start Ollama and verify !OLLAMA_URL!/api/tags responds.
+    echo.
+)
+if /I "!OLLAMA_STATUS!"=="Running" if /I not "!OLLAMA_MODEL_STATUS!"=="Installed" (
+    echo [Ollama Model Error] !OLLAMA_MODEL_DETAIL!
+    echo   Install command: ollama pull !OLLAMA_MODEL!
+    echo.
+)
+if /I "!OLLAMA_STATUS!"=="Already running" if /I not "!OLLAMA_MODEL_STATUS!"=="Installed" (
+    echo [Ollama Model Error] !OLLAMA_MODEL_DETAIL!
+    echo   Install command: ollama pull !OLLAMA_MODEL!
+    echo.
+)
 if /I not "!BACKEND_STATUS!"=="Running" if /I not "!BACKEND_STATUS!"=="Already running" (
     echo [Backend Issue] !BACKEND_DETAIL!
     echo   Troubleshooting:
@@ -198,16 +221,44 @@ if not exist "%VENV_PY%" (
         exit /b 1
     )
 ) else (
-    if exist "%BACKEND_DIR%\venv\Lib\site-packages\fastapi\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\uvicorn\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\fitz\__init__.py" exit /b 0
-    "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf')) else 1)" >nul 2>&1
+    if exist "%BACKEND_DIR%\venv\Lib\site-packages\fastapi\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\uvicorn\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\fitz\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sentence_transformers\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sklearn\__init__.py" exit /b 0
+    "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf','sentence_transformers','sklearn')) else 1)" >nul 2>&1
     if errorlevel 1 (
-        echo Required FastAPI packages are missing; installing requirements...
+        echo Required FastAPI/AI packages are missing; installing requirements...
         "%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements.txt"
         if errorlevel 1 (
             echo ERROR: Backend dependency installation failed.
             exit /b 1
         )
     )
+)
+exit /b 0
+
+:CHECK_OLLAMA
+echo.
+echo Checking Ollama at %OLLAMA_URL% and model %OLLAMA_MODEL%...
+set "OLLAMA_STATUS=Unavailable"
+set "OLLAMA_MODEL_STATUS=Unknown"
+set "OLLAMA_DETAIL=Ollama service is unavailable."
+set "OLLAMA_MODEL_DETAIL=Unable to verify model."
+set "OLLAMA_STATUS_FILE=%TEMP%\resumeai-ollama-%RANDOM%-%RANDOM%.tmp"
+if exist "%OLLAMA_STATUS_FILE%" del "%OLLAMA_STATUS_FILE%" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=[IO.File]::ReadAllText($env:BAT_PATH); $m=[regex]::Match($c,'(?s)#PS_START_OLLAMA\r?\n(.*?)\r?\n#PS_END_OLLAMA'); Invoke-Expression $m.Groups[1].Value"
+if exist "%OLLAMA_STATUS_FILE%" (
+    for /f "usebackq tokens=1-5 delims=|" %%A in ("%OLLAMA_STATUS_FILE%") do if "%%A"=="OLLAMA" (
+        set "OLLAMA_STATUS=%%B"
+        set "OLLAMA_MODEL_STATUS=%%C"
+        set "OLLAMA_DETAIL=%%D"
+        set "OLLAMA_MODEL_DETAIL=%%E"
+    )
+    del "%OLLAMA_STATUS_FILE%" >nul 2>&1
+)
+echo Ollama status: !OLLAMA_STATUS! ^| Model !OLLAMA_MODEL!: !OLLAMA_MODEL_STATUS!
+if /I not "!OLLAMA_STATUS!"=="Running" if /I not "!OLLAMA_STATUS!"=="Already running" (
+    echo ERROR: !OLLAMA_DETAIL!
+) else if /I not "!OLLAMA_MODEL_STATUS!"=="Installed" (
+    echo ERROR: !OLLAMA_MODEL_DETAIL!
+    echo Run: ollama pull %OLLAMA_MODEL%
 )
 exit /b 0
 
@@ -619,3 +670,193 @@ if ([int]::TryParse(($env:CHECK_PID + '').Trim(), [ref]$procId) -and $procId -gt
 Remove-Item -LiteralPath $env:PID_FILE -Force -ErrorAction SilentlyContinue
 exit 1
 #PS_END_STOP
+
+#PS_START_OLLAMA
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Net.Http
+$ollamaUrl = ($env:OLLAMA_URL + '').TrimEnd('/')
+$tagsUrl = $ollamaUrl + '/api/tags'
+$targetModel = if ($env:OLLAMA_MODEL) { $env:OLLAMA_MODEL } else { 'deepseek-r1:1.5b' }
+
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.UseProxy = $false
+$client = [Net.Http.HttpClient]::new($handler)
+$client.Timeout = [TimeSpan]::FromMilliseconds(1500)
+
+function Sanitize-OllamaField([string]$value) {
+    if (!$value) { return 'OK' }
+    return $value.Replace('|', '/').Replace('(', '[').Replace(')', ']').Replace("`r", ' ').Replace("`n", ' ').Trim()
+}
+
+function Get-OllamaTags {
+    try {
+        $resp = $client.GetAsync($tagsUrl).GetAwaiter().GetResult()
+        if ($resp -and [int]$resp.StatusCode -eq 200) {
+            $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            $resp.Dispose()
+            return $body
+        }
+        if ($resp) { $resp.Dispose() }
+    } catch {}
+    return $null
+}
+
+function Test-OllamaModel([string]$tagsJson, [string]$modelName) {
+    if (!$tagsJson) { return $false }
+    try {
+        $parsed = $tagsJson | ConvertFrom-Json -ErrorAction Stop
+        if ($parsed -and $parsed.models) {
+            foreach ($item in $parsed.models) {
+                if (($item.name -ieq $modelName) -or ($item.model -ieq $modelName)) {
+                    return $true
+                }
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Find-OllamaAppExecutable {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe')
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'Ollama\ollama app.exe')
+    }
+    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    if ($pf86) {
+        $candidates += (Join-Path $pf86 'Ollama\ollama app.exe')
+    }
+    try {
+        $cmd = Get-Command 'ollama.exe' -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) {
+            $dir = Split-Path -Parent $cmd.Source
+            $candidates += (Join-Path $dir 'ollama app.exe')
+        }
+    } catch {}
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Find-OllamaCliExecutable {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe')
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'Ollama\ollama.exe')
+    }
+    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    if ($pf86) {
+        $candidates += (Join-Path $pf86 'Ollama\ollama.exe')
+    }
+    try {
+        $cmd = Get-Command 'ollama.exe' -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) { $candidates += $cmd.Source }
+    } catch {}
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+$ollamaStatus = 'Unavailable'
+$modelStatus = 'Not checked'
+$ollamaDetail = 'Ollama is not responding at ' + $ollamaUrl
+$modelDetail = 'Cannot verify model while Ollama is unavailable.'
+
+$tagsBody = Get-OllamaTags
+if ($null -ne $tagsBody) {
+    $ollamaStatus = 'Already running'
+    $ollamaDetail = 'OK'
+} else {
+    $existingProc = Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $launched = $false
+    $launchedAppProc = $null
+    $fallbackAttempted = $false
+    if ($existingProc) {
+        $launched = $true
+    } else {
+        $appExe = Find-OllamaAppExecutable
+        if ($appExe) {
+            try {
+                $launchedAppProc = Start-Process -FilePath $appExe -PassThru -ErrorAction Stop
+                $launched = $true
+            } catch {
+                $ollamaStatus = 'Failed to start'
+                $ollamaDetail = 'Unable to launch Ollama application: ' + $_.Exception.Message
+            }
+        } else {
+            $cliExe = Find-OllamaCliExecutable
+            if ($cliExe) {
+                try {
+                    $launchedAppProc = Start-Process -FilePath $cliExe -ArgumentList 'serve' -WindowStyle Hidden -PassThru -ErrorAction Stop
+                    $launched = $true
+                    $fallbackAttempted = $true
+                } catch {
+                    $ollamaStatus = 'Failed to start'
+                    $ollamaDetail = 'Unable to launch Ollama CLI: ' + $_.Exception.Message
+                }
+            } else {
+                $ollamaStatus = 'Not installed'
+                $ollamaDetail = 'Ollama Windows application was not found.'
+            }
+        }
+    }
+
+    if ($launched) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($clock.Elapsed.TotalSeconds -lt 60) {
+            $tagsBody = Get-OllamaTags
+            if ($null -ne $tagsBody) {
+                $ollamaStatus = 'Running'
+                $ollamaDetail = 'OK'
+                break
+            }
+            if ($launchedAppProc -and $launchedAppProc.HasExited -and !$fallbackAttempted) {
+                $anyOllama = Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (!$anyOllama) {
+                    $fallbackAttempted = $true
+                    $cliExe = Find-OllamaCliExecutable
+                    if ($cliExe) {
+                        try {
+                            $launchedAppProc = Start-Process -FilePath $cliExe -ArgumentList 'serve' -WindowStyle Hidden -PassThru -ErrorAction Stop
+                        } catch {}
+                    }
+                }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($null -eq $tagsBody -and $ollamaStatus -eq 'Unavailable') {
+            $ollamaStatus = 'Timed out'
+            $ollamaDetail = 'Launched Ollama, but API at ' + $tagsUrl + ' did not respond within 60 seconds.'
+        }
+    }
+}
+
+if ($null -ne $tagsBody) {
+    if (Test-OllamaModel $tagsBody $targetModel) {
+        $modelStatus = 'Installed'
+        $modelDetail = 'OK'
+    } else {
+        $modelStatus = 'Missing'
+        $modelDetail = "Required Ollama model '$targetModel' is not installed. Run: ollama pull $targetModel"
+    }
+}
+
+$client.Dispose()
+$handler.Dispose()
+$line = 'OLLAMA|{0}|{1}|{2}|{3}' -f $ollamaStatus, $modelStatus, (Sanitize-OllamaField $ollamaDetail), (Sanitize-OllamaField $modelDetail)
+if ($env:OLLAMA_STATUS_FILE) {
+    [IO.File]::WriteAllText($env:OLLAMA_STATUS_FILE, $line, [Text.Encoding]::ASCII)
+} else {
+    [Console]::Out.WriteLine($line)
+}
+#PS_END_OLLAMA
