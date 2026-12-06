@@ -194,6 +194,79 @@ def _learned_skill(text: str) -> str | None:
     return match.group(1).rstrip(".,:;").casefold() if match else None
 
 
+# Advice must address the job seeker as "you": third-person references are rejected.
+_THIRD_PERSON_RE = re.compile(
+    r"\b(?:he|she|him|hers|himself|herself)\b"
+    r"|\b(?:his|her|their)\s+(?:resume|cv|skills?|experience|projects?|portfolio|work|background|profile|career)\b"
+    r"|\bthe (?:candidate|applicant|job seeker|jobseeker)(?:'s)?\b",
+    re.IGNORECASE,
+)
+# Words that start a resume but are not a person's name.
+_NOT_NAME_WORDS = frozenset(
+    """resume curriculum vitae cv profile summary contact developer engineer designer manager analyst scientist
+    intern student software senior junior lead full stack frontend backend web data product ux ui page portfolio
+    objective experience education skills about me professional""".split()
+)
+# Common words that are also first names; matching them in advice would reject ordinary sentences.
+_AMBIGUOUS_NAME_WORDS = frozenset(
+    """will may mark grace joy hope faith rose bill art dean chase hunter page lane young king long brown white
+    green black gray grey summer april june august sky river""".split()
+)
+_NAME_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z'\-]*$")
+
+
+def candidate_name_tokens(resume_text: str | None) -> list[str]:
+    """Best guess at the job seeker's name from the first resume line, as separate tokens.
+
+    Only a short line of two to four capitalized words qualifies, so headings, contact lines
+    and sentences are never treated as a name.
+    """
+    for raw_line in (resume_text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip(" \t|,-")
+        if not line:
+            continue
+        words = line.split(" ")
+        if not 2 <= len(words) <= 4:
+            return []
+        if not all(_NAME_TOKEN_RE.match(w) and (w[0].isupper()) for w in words):
+            return []
+        if any(w.casefold() in _NOT_NAME_WORDS for w in words):
+            return []
+        return [w for w in words if len(w) >= 3 and w.casefold() not in _AMBIGUOUS_NAME_WORDS]
+    return []
+
+
+def _names_person(text: str, name_tokens: Iterable[str]) -> bool:
+    for token in name_tokens:
+        for form in {token, token.title(), token.upper()}:
+            if re.search(r"(?<![A-Za-z])" + re.escape(form) + r"(?![A-Za-z])", text):
+                return True
+    return False
+
+
+def _hide_name(text: str, name_tokens: Iterable[str]) -> str:
+    for token in name_tokens:
+        text = re.sub(r"(?<![A-Za-z])" + re.escape(token) + r"(?![A-Za-z])", "[Name]", text, flags=re.IGNORECASE)
+    return text
+
+
+# Numbers that state a result: "by 30%", "2x faster", "10k users". They must come from the resume.
+_METRIC_RE = re.compile(
+    r"(?<![\w.])(\d[\d,.]*)\s*(?:%|percent\b|x\b|k\b|\+?\s*(?:users|customers|clients|downloads|visitors|"
+    r"sessions|sales|signups|sign-ups|hours|minutes|seconds|ms)\b)",
+    re.IGNORECASE,
+)
+
+
+def _invents_metric(text: str, evidence_text: str) -> bool:
+    evidence_numbers = {n.replace(",", "") for n in re.findall(r"\d[\d,.]*", evidence_text or "")}
+    for match in _METRIC_RE.finditer(text):
+        number = match.group(1).rstrip(".,").replace(",", "")
+        if number not in evidence_numbers:
+            return True
+    return False
+
+
 # Headings or questions such as "How to present React..." are not instructions.
 _QUESTION_START_RE = re.compile(r"^(?:how|what|why|which|when|where)\b", re.IGNORECASE)
 
@@ -208,6 +281,9 @@ DROP_REASON_LABELS = {
     "vague": "too vague to act on",
     "question": "a question instead of advice",
     "ungrounded": "not tied to a job requirement or resume evidence",
+    "off_target": "not relevant to the target role's requirements",
+    "third_person": "referred to you by name or in the third person",
+    "invented_detail": "stated numbers or results not on the resume",
 }
 
 
@@ -285,6 +361,9 @@ def analyze_llm_output(
     related_skills: dict[str, list[str]] | None = None,
     already_kept: Iterable[str] = (),
     anchor_terms: Iterable[str] = (),
+    job_terms: Iterable[str] = (),
+    name_tokens: Iterable[str] = (),
+    evidence_text: str | None = None,
 ) -> LlmOutputAnalysis:
     """Strip reasoning, then keep only complete, concise, original, honest recommendations and count each rejection.
 
@@ -293,6 +372,13 @@ def analyze_llm_output(
 
     ``anchor_terms`` are job requirements and resume evidence (skill names, "portfolio", soft-skill
     phrases). When given, a line that names none of them is generic advice and is rejected.
+
+    ``job_terms`` are the subset that come from the job description. When given, a line that only
+    names resume skills the job does not ask for is off target, and a line whose main job term is
+    already the main term of a kept recommendation is a duplicate.
+
+    ``name_tokens`` is the job seeker's name: advice that uses it, or third-person wording, is rejected.
+    ``evidence_text`` (the resume) is where any number or percentage in a recommendation must come from.
     """
     analysis = LlmOutputAnalysis()
     kept_before = [item for item in already_kept if item]
@@ -337,12 +423,19 @@ def analyze_llm_output(
     # One learning recommendation per skill: a second "Learn Redis ..." line adds nothing new.
     learned = {skill for skill in map(_learned_skill, kept_before) if skill}
     anchors = [_skill_pattern(term) for term in dict.fromkeys(t for t in anchor_terms if t and t.strip())]
+    job_patterns = {
+        term.casefold(): _skill_pattern(term) for term in dict.fromkeys(t for t in job_terms if t and t.strip())
+    }
+    names = [token for token in name_tokens if token]
+    focuses = {focus for focus in (_primary_focus(item, job_patterns) for item in kept_before) if focus}
     for candidate in candidates:
         reason = _drop_reason(candidate)
         if reason is None and normalized_sources and _is_echo_of_source(candidate, normalized_sources):
             reason = "echo"
         if reason is None and _INSTRUCTION_ECHO_RE.search(candidate):
             reason = "instruction_echo"
+        if reason is None and (_THIRD_PERSON_RE.search(candidate) or _names_person(candidate, names)):
+            reason = "third_person"
         if reason is None and _is_too_long(candidate):
             reason = "too_long"
         if reason is None and _VAGUE_RE.search(candidate):
@@ -351,17 +444,27 @@ def analyze_llm_output(
             reason = "question"
         if reason is None and _implies_missing_experience(candidate, missing_flat, related):
             reason = "implies_missing_experience"
+        if reason is None and evidence_text is not None and _invents_metric(candidate, evidence_text):
+            reason = "invented_detail"
         if reason is None and anchors and not any(pattern.search(candidate) for pattern in anchors):
             reason = "ungrounded"
+        focus = _primary_focus(candidate, job_patterns)
+        if reason is None and job_patterns and focus is None:
+            # Grounded in the resume, but about nothing this job asks for.
+            reason = "off_target"
         if reason is None and seen and _is_echo_of_source(candidate, seen):
             reason = "duplicate"
         if reason is None and _learned_skill(candidate) in learned:
+            reason = "duplicate"
+        if reason is None and focus is not None and focus in focuses:
             reason = "duplicate"
         if reason is not None:
             dropped[reason] += 1
             continue
         if len(analysis.recommendations) >= slots:
             continue
+        if focus is not None:
+            focuses.add(focus)
         seen.append(_normalize_for_echo_check(candidate))
         if _learned_skill(candidate):
             learned.add(_learned_skill(candidate))
@@ -369,6 +472,23 @@ def analyze_llm_output(
 
     analysis.dropped = dict(dropped)
     return analysis
+
+
+def _primary_focus(text: str, job_patterns: dict[str, re.Pattern[str]]) -> str | None:
+    """The job term a recommendation is mainly about: the first one it names, or None."""
+    first: tuple[int, int, str] | None = None
+    for term, pattern in job_patterns.items():
+        match = pattern.search(text)
+        # Earliest mention wins; for the same start, the longer term ("case studies" over "case").
+        if match and (first is None or (match.start(), -len(term)) < first[:2]):
+            first = (match.start(), -len(term), term)
+    if first is None:
+        return None
+    return _FOCUS_ALIASES.get(first[2], first[2])
+
+
+# Terms that name the same requirement count as one focus.
+_FOCUS_ALIASES = {"case study": "portfolio", "case studies": "portfolio"}
 
 
 def _clean_llm_output(
@@ -436,8 +556,11 @@ def _build_prompt(
     overall_score: float | None,
     related_skills: dict[str, list[str]] | None = None,
     requirements: dict | None = None,
+    name_tokens: Iterable[str] = (),
 ) -> str:
     gaps = requirement_gaps(requirements)
+    role_title = (requirements or {}).get("role_title")
+    design_role = (requirements or {}).get("role_family") == "design"
     matched_flat = flatten_skills(matched_skills)
     missing_flat = flatten_skills(missing_skills)
     matched_text = ", ".join(matched_flat) if matched_flat else "None"
@@ -449,6 +572,9 @@ def _build_prompt(
         f"- Second bullet: start with 'Learn {gap_focus}' and name one small, specific project you could build with it. "
         f"You do not have {gap_focus} yet, so never say or imply that you do.\n"
         if gap_focus
+        else "- Second bullet: start with 'Build a design portfolio' with two case studies that show your design process "
+        "(research, wireframes, prototypes, testing). You do not have a design portfolio yet, so never say or imply that you do.\n"
+        if portfolio_missing and design_role
         else "- Second bullet: start with 'Build a portfolio' and name two projects from your resume to turn into case studies. "
         "You do not have a portfolio yet, so never say or imply that you do.\n"
         if portfolio_missing
@@ -462,9 +588,15 @@ def _build_prompt(
         else ""
     )
 
+    role_line = (
+        f"- Target role: {role_title}. Every bullet must help you get this role; never suggest work the job does not ask for.\n"
+        if role_title
+        else ""
+    )
     return (
-        "You are a career coach. Write to the job seeker as 'you'; never use third person such as 'he', 'she' or 'they'.\n"
+        "You are a career coach. Write to the job seeker as 'you'; never use their name or third person such as 'he', 'she' or 'they'.\n"
         "FACTS (do not contradict them):\n"
+        f"{role_line}"
         f"- Skills the resume SHOWS (job requirements already met): {matched_text}\n"
         f"- Job skills the resume does NOT show ({len(missing_flat)}): {missing_text}\n"
         f"- Related resume evidence for some missing skills (partial evidence, not the same skill):\n{_format_related(related_skills)}\n"
@@ -477,11 +609,12 @@ def _build_prompt(
         "- First bullet: how you can present one specific skill or project from your resume for this role.\n"
         f"{gap_rule}"
         "- Third bullet: how to reword your resume summary or project descriptions for this role, using only skills you already show.\n"
-        "Base every bullet on the FACTS above: a missing requirement or something your resume shows. No generic advice. "
+        "Base every bullet on the FACTS above: a requirement of this job, missing or met. No generic advice. "
+        "Each bullet covers a different requirement. Never invent numbers, percentages or results that are not on the resume. "
         "Never use 'highlight', 'emphasize', 'showcase', 'mention' or 'leverage' with a skill from the NOT list. "
         "Do not copy sentences from the resume or job description.\n"
         "Output only the 3 bullets, each starting with '- ', with no introduction or closing text.\n\n"
-        f"Resume excerpt:\n{redact_contact_info(resume_text).strip()[:MAX_RESUME_CHARS]}\n\n"
+        f"Resume excerpt:\n{_hide_name(redact_contact_info(resume_text), name_tokens).strip()[:MAX_RESUME_CHARS]}\n\n"
         f"Job description excerpt:\n{redact_contact_info(job_description).strip()[:MAX_JOB_CHARS]}\n"
     )
 
@@ -526,7 +659,9 @@ def generate_recommendations(
             model=model,
         )
 
+    name_tokens = candidate_name_tokens(resume_text)
     prompt = _build_prompt(
+        name_tokens=name_tokens,
         resume_text=resume_text,
         job_description=job_description,
         matched_skills=matched_skills,
@@ -538,6 +673,7 @@ def generate_recommendations(
         requirements=requirements,
     )
     anchor_terms = _anchor_terms(resume_text, matched_skills, missing_skills, related_skills, requirements)
+    job_terms = _job_terms(job_description, matched_skills, missing_skills, related_skills, requirements)
     honesty_missing = _honesty_missing(missing_skills, requirements)
 
     max_attempts = _read_positive_int_env("OLLAMA_MAX_ATTEMPTS", DEFAULT_OLLAMA_MAX_ATTEMPTS)
@@ -568,7 +704,7 @@ def generate_recommendations(
                 base_url,
                 {
                     "model": model,
-                    "prompt": prompt,
+                    "prompt": _retry_prompt(prompt, kept),
                     "stream": False,
                     "think": think,
                     "keep_alive": keep_alive,
@@ -629,6 +765,9 @@ def generate_recommendations(
             related_skills=related_skills,
             already_kept=kept,
             anchor_terms=anchor_terms,
+            job_terms=job_terms,
+            name_tokens=name_tokens,
+            evidence_text=resume_text,
         )
         kept.extend(output.recommendations)
         dropped.update(output.dropped)
@@ -722,6 +861,47 @@ def _anchor_terms(
         elif kind == "domain":
             terms += [label, *DOMAIN_CATALOG.get(label, ())]
     return terms
+
+
+def _job_terms(
+    job_description: str | None,
+    matched_skills,
+    missing_skills,
+    related_skills: dict[str, list[str]] | None,
+    requirements: dict | None,
+) -> list[str]:
+    """Terms that come from the job description: a relevant recommendation names at least one.
+
+    Resume skills the job does not ask for are left out, as is the bare word "experience",
+    which would make any line look relevant.
+    """
+    terms = flatten_skills(extract_skills(job_description or "").skills)
+    terms += flatten_skills(matched_skills) + flatten_skills(missing_skills)
+    for missing, evidence in (related_skills or {}).items():
+        terms += [missing, *evidence]
+    for item in (requirements or {}).get("items", []):
+        kind, label = item.get("kind"), item.get("label", "")
+        if kind == "skill":
+            terms.append(label)
+        elif kind == "portfolio":
+            terms += ["portfolio", "case study", "case studies"]
+        elif kind == "soft_skill":
+            terms += [label, *SOFT_SKILL_CATALOG.get(label, ())]
+        elif kind == "domain":
+            terms += [label, *DOMAIN_CATALOG.get(label, ())]
+    return terms
+
+
+def _retry_prompt(prompt: str, kept: list[str]) -> str:
+    """On a retry, tell the model what is already written so it covers other requirements."""
+    if not kept:
+        return prompt
+    done = "\n".join(f"- {item}" for item in kept)
+    note = (
+        f"Already written (do not repeat them or their main skill or requirement):\n{done}\n"
+        f"Write {MAX_RECOMMENDATIONS} new bullets about other requirements from the FACTS.\n\n"
+    )
+    return prompt.replace("Resume excerpt:", note + "Resume excerpt:", 1)
 
 
 def _honesty_missing(missing_skills, requirements: dict | None) -> list[str]:

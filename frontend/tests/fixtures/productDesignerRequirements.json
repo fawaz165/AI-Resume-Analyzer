@@ -155,7 +155,9 @@
       "Turn complex workflows into clear, accessible experiences"
     ],
     "assessment": "partial",
-    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized and 2 must-have requirements cannot be verified from the resume text."
+    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized and 2 must-have requirements cannot be verified from the resume text.",
+    "role_title": "Product Designer",
+    "role_family": "design"
   },
   "designerResume": {
     "items": [
@@ -243,7 +245,7 @@
         "priority": "mandatory",
         "status": "met",
         "evidence": [
-          "Portfolio"
+          "case studies"
         ],
         "note": null
       },
@@ -334,6 +336,8 @@
       "Turn complex workflows into clear, accessible experiences"
     ],
     "assessment": "partial",
-    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized."
+    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized.",
+    "role_title": "Product Designer",
+    "role_family": "design"
   }
 }

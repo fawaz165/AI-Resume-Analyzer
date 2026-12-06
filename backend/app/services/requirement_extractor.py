@@ -64,6 +64,25 @@ DOMAIN_CATALOG: dict[str, tuple[str, ...]] = {
 }
 
 _PORTFOLIO_RE = re.compile(r"\bportfolio\b|\bcase stud(?:y|ies)\b|\bwork samples?\b|\bdribbble\b|\bbehance\b", re.IGNORECASE)
+# Evidence that a portfolio shows design work: design-portfolio hosts, design case studies, or a
+# portfolio described as design / UX / UI work. A plain "portfolio" link alone is not enough for a design role.
+_DESIGN_PORTFOLIO_RE = re.compile(
+    r"\bdribbble\b|\bbehance\b|\bcase stud(?:y|ies)\b"
+    r"|\b(?:design|ux|ui|ui/ux|ux/ui|product design|visual design)\s+portfolio\b"
+    r"|\bportfolio\s+of\s+(?:design|ux|ui|product design)\b",
+    re.IGNORECASE,
+)
+# Resume design skills that, together with a portfolio, make it plausibly a design portfolio.
+MIN_DESIGN_SKILLS_FOR_PORTFOLIO = 2
+_DESIGN_ROLE_RE = re.compile(r"\b(?:designer|design|ux|ui|user experience|user interface|researcher)\b", re.IGNORECASE)
+_ROLE_TITLE_RE = re.compile(
+    r"\b(?:looking for|hiring|seeking|searching for|join (?:us|our team) as|role of|position of|opening for)\s+"
+    r"(?:an?\s+|our\s+|the\s+)?(?:(?:experienced|talented|skilled|motivated|passionate)\s+)?"
+    r"(?P<role>[A-Za-z][\w/&+-]*(?:\s+[A-Za-z][\w/&+-]*){0,3}?)"
+    r"(?=\s+(?:to|who|with|that|for|in|at|on|and)\b|\s*[,.;:!(]|\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+DESIGN_SKILL_CATEGORY = "Design & UX"
 _DEGREE_RE = re.compile(
     r"\b(?P<level>bachelor(?:'|’)?s?|master(?:'|’)?s?|ph\.?d|mba|b\.?\s?tech|m\.?\s?tech|b\.?\s?e\.?|degree)\b",
     re.IGNORECASE,
@@ -145,6 +164,27 @@ class RequirementLine:
 class JobRequirements:
     requirements: list[Requirement] = field(default_factory=list)
     lines: list[RequirementLine] = field(default_factory=list)
+    role_title: str | None = None
+    # "design" when the job is a design role; portfolio and recommendations are judged for that field.
+    role_family: str | None = None
+
+
+def extract_role_title(job_description: str | None) -> str | None:
+    """The job title the description is hiring for, e.g. "Product Designer", or None."""
+    if not job_description:
+        return None
+    match = _ROLE_TITLE_RE.search(job_description)
+    if not match:
+        return None
+    role = match.group("role").strip()
+    return role if 1 <= len(role.split()) <= 4 else None
+
+
+def _role_family(role_title: str | None, requirements: list["Requirement"]) -> str | None:
+    design_skills = sum(1 for r in requirements if r.kind == "skill" and r.category == DESIGN_SKILL_CATEGORY)
+    if (role_title and _DESIGN_ROLE_RE.search(role_title)) or design_skills >= 2:
+        return "design"
+    return None
 
 
 def _phrase_pattern(phrase: str) -> re.Pattern[str]:
@@ -273,11 +313,13 @@ def extract_job_requirements(job_description: str | None) -> JobRequirements:
                 # Asked for firmly anywhere in the description: it is a must-have.
                 existing.priority = MANDATORY
 
+    result.role_title = extract_role_title(job_description)
     # Only the strongest years-of-experience requirement is kept.
     experience = [r for r in result.requirements if r.kind == "experience"]
     if len(experience) > 1:
         keep = max(experience, key=lambda r: (r.priority == MANDATORY, r.years or 0))
         result.requirements = [r for r in result.requirements if r.kind != "experience" or r is keep]
+    result.role_family = _role_family(result.role_title, result.requirements)
     return result
 
 
@@ -286,11 +328,38 @@ def _resume_years(resume_text: str) -> int | None:
     return max(years) if years else None
 
 
+def _evaluate_portfolio(item: dict, resume_text: str, resume_skills: dict[str, list[str]], role_family: str | None) -> None:
+    match = _PORTFOLIO_RE.search(resume_text)
+    if not match:
+        item["note"] = "No portfolio link or case studies found in the resume."
+        return
+    if role_family != "design":
+        item["status"] = MET
+        item["evidence"] = [match.group(0)]
+        return
+    # A design role needs a portfolio of design work, not just any portfolio (for example a developer site).
+    design_match = _DESIGN_PORTFOLIO_RE.search(resume_text)
+    design_skills = resume_skills.get(DESIGN_SKILL_CATEGORY, [])
+    if design_match:
+        item["status"] = MET
+        item["evidence"] = [design_match.group(0)]
+    elif len(design_skills) >= MIN_DESIGN_SKILLS_FOR_PORTFOLIO:
+        item["status"] = MET
+        item["evidence"] = [match.group(0), *design_skills[:3]]
+    else:
+        item["note"] = (
+            "The resume mentions a portfolio, but nothing shows it contains design work (no design case studies, "
+            "Behance or Dribbble link, or design skills). A developer portfolio does not show product-design work."
+        )
+
+
 def _evaluate(
     requirement: Requirement,
     resume_text: str,
     resume_skill_lookup: dict[str, str],
     related: dict[str, list[str]],
+    resume_skills: dict[str, list[str]] | None = None,
+    role_family: str | None = None,
 ) -> dict:
     item = {
         "label": requirement.label,
@@ -319,12 +388,7 @@ def _evaluate(
         else:
             item["note"] = f"Resume states {stated} years of experience."
     elif requirement.kind == "portfolio":
-        match = _PORTFOLIO_RE.search(resume_text)
-        if match:
-            item["status"] = MET
-            item["evidence"] = [match.group(0)]
-        else:
-            item["note"] = "No portfolio link or case studies found in the resume."
+        _evaluate_portfolio(item, resume_text, resume_skills or {}, role_family)
     elif requirement.kind == "education":
         match = _DEGREE_RE.search(resume_text)
         if match:
@@ -379,7 +443,10 @@ def evaluate_requirements(
             missing_skills.setdefault(requirement.category or "Other", []).append(requirement.label)
     related = find_related_evidence(missing_skills, resume_skills)
 
-    items = [_evaluate(r, resume_text, lookup, related) for r in extracted.requirements]
+    items = [
+        _evaluate(r, resume_text, lookup, related, resume_skills, extracted.role_family)
+        for r in extracted.requirements
+    ]
     items.sort(key=lambda i: i["priority"] != MANDATORY)  # stable: must-haves first, JD order kept
 
     line_count = len(extracted.lines)
@@ -421,6 +488,8 @@ def evaluate_requirements(
         "unrecognized_lines": unrecognized,
         "assessment": assessment,
         "assessment_message": message,
+        "role_title": extracted.role_title,
+        "role_family": extracted.role_family,
     }
 
 

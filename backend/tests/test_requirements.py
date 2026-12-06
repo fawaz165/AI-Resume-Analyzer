@@ -250,7 +250,8 @@ def test_missing_portfolio_gets_a_build_rule_when_no_skill_is_missing():
     requirements = _requirements_for(resume)
     assert _by_label(requirements)["Portfolio"]["status"] == "missing"
     prompt = rs._build_prompt(resume, PRODUCT_DESIGNER_JD, {}, {}, 100.0, None, None, requirements=requirements)
-    assert "start with 'Build a portfolio'" in prompt
+    # A design role asks for a design portfolio showing the design process, not any portfolio.
+    assert "start with 'Build a design portfolio'" in prompt
 
 
 def _fake_ollama(monkeypatch, response: str):
