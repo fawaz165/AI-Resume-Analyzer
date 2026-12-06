@@ -118,8 +118,11 @@ AI-Resume-Analyzer/
 │       ├── test_quality_fixes.py
 │       ├── test_history.py
 │       ├── test_job_matcher.py
+│       ├── test_pdf_icon_glyphs.py
 │       ├── test_recommendation_service.py
+│       ├── test_requirements.py
 │       ├── test_resume_parser.py
+│       ├── test_role_relevance.py
 │       └── test_skill_extractor.py
 ├── frontend/
 │   ├── src/
@@ -339,7 +342,7 @@ Example success response:
 }
 ```
 
-Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsupported formats, password-protected files, or PDFs without selectable text return HTTP 422. The parser reads the upload in memory, closes the upload and PDF document after processing, and saves only summary metadata (`analysis_id`, timestamp, `filename`, scores, categorized skills, and AI recommendations; not `requirements`, which quotes job-description lines) into `backend/data/resumeai.db`—never raw PDF files, full extracted resume text, or full job descriptions. Scanned PDFs need OCR, which is not included.
+Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsupported formats, password-protected files, or PDFs without selectable text return HTTP 422. The parser reads the upload in memory, closes the upload and PDF document after processing, and saves only summary metadata (`analysis_id`, timestamp, `filename`, scores, categorized skills, and AI recommendations; not `requirements`, which quotes job-description lines) into `backend/data/resumeai.db`—never raw PDF files, full extracted resume text, or full job descriptions. When Tesseract (`TESSDATA_PREFIX` / `fitz.get_tessdata()`) is installed on the server, PDFs whose embedded text is missing or undecodable fall back to in-memory OCR (`page.get_textpage_ocr`); otherwise empty scanned PDFs return HTTP 422.
 
 ## Analysis History API
 
@@ -390,15 +393,15 @@ The automated tests replace the embedding model and Ollama with deterministic te
 
 | Check | Result |
 | --- | --- |
-| Backend unit and API tests (`pytest`) | 131 passed, 1 skipped (the skipped test checks a real local resume and runs only when `RESUMEAI_LOCAL_RESUME` points to one) |
-| Frontend unit tests (`npm test`) | 26 passed |
+| Backend unit and API tests (`pytest`) | 170 passed, 1 skipped (the skipped test checks a real local resume and runs only when `RESUMEAI_LOCAL_RESUME` points to one) |
+| Frontend unit tests (`npm test`) | 34 passed |
 | Frontend production build (`npm run build`) | Succeeded with no warnings. Initial JS is about 88 kB plus a 145 kB React chunk; charts (about 433 kB) load only with results, history or insights. |
 | Live end-to-end checks against real `all-MiniLM-L6-v2` and real Ollama `deepseek-r1:1.5b` | 60 of 60 passed |
 
 The live end-to-end checks ran separate backend instances on spare ports with temporary databases and covered:
 
 - PDF text extraction, skill extraction, exact matching (58.3%), semantic similarity (78.3%), and overall score for a synthetic resume and job description.
-- Real DeepSeek recommendations: exactly 3 for each of the synthetic resume, a data-analyst resume and a real local resume in the final run, each 1 to 2 sentences and at most 40 words, with missing skills framed as something to learn. One full analysis took about 65 to 130 seconds on CPU, including retries.
+- Real DeepSeek recommendations: in live validation using `RESUMEAI_LOCAL_RESUME` across Product Designer, Machine Learning Engineer, and Python Developer JDs, all 3 runs returned `3` recommendations (`name_leaks=0`), taking `61.96s` on a 1-attempt ML Engineer run and `207.00s`–`229.01s` on 3-attempt runs including cold embedding load (`34.22s`). Multi-attempt filtering occasionally retains imperfect `1.5B` phrasing (e.g., advising to learn an already-matched skill or saying *"leverage your experience"* for missing skills).
 - Icon-font glyphs removed from a real local resume with no word, bullet or symbol lost, and no extraction warnings.
 - History save, list, detail, and delete, and a scan of the SQLite file confirming that it contains no resume text, job-description text, or PDF bytes.
 - Errors for a non-PDF file, missing PDF signature, corrupted PDF, empty file, file over 5 MB, image-only PDF, password-protected PDF, missing file field, and invalid history parameters.
@@ -413,9 +416,9 @@ The live end-to-end checks ran separate backend instances on spare ports with te
 - **No rate limiting.** One analysis can use minutes of CPU, so a public instance is easy to overload.
 - **Recommendation quality is limited by the 1.5B model.** `deepseek-r1:1.5b` is small; its advice is sometimes generic, and on some runs every line is filtered out as incomplete or copied, in which case the UI says recommendations are incomplete and suggests retrying. The stricter checks (role relevance, one requirement per line, no invented numbers) mean fewer than 3 recommendations are sometimes shown; the missing ones are never filled in.
 - **Validation is pattern-based.** Relevance means a line names a term from the job description; a line can name one and still be weak advice. Your name is guessed from the first resume line only when it looks like 2 to 4 capitalized words, and common words that are also names (such as Will or Grace) are not checked. Design-role detection uses the job title and design skills, so an unusual title with few catalog design skills is treated as a non-design role.
-- **CPU inference is slow.** A full analysis with recommendations took 25–150 seconds on the development machine.
+- **CPU inference is slow.** A full analysis with recommendations took roughly `62–229` seconds on the development machine depending on whether retries (`up to 3 attempts`) and cold embedding loading (`~34s`) occurred.
 - **Extraction is catalog- and pattern-based.** Only the 139 skills in `skill_extractor.py`, the soft skills and domains in `requirement_extractor.py`, years of experience, portfolio and degree are recognized. Other requirements are listed as not recognized rather than guessed. Soft skills, domain background and years of experience are often not stated explicitly in a resume, so they are frequently marked *can't verify*; `match_score` counts skills only.
-- **No OCR.** Scanned or image-only PDFs are rejected.
+- **No built-in OCR engine unless Tesseract is installed.** When `TESSDATA_PREFIX` / Tesseract is absent (default on native Render Python), scanned or image-only PDFs are rejected with HTTP 422 and undecodable fonts emit a warning.
 - **History has no retention limit or encryption** beyond what the disk provides.
 - **Dependencies are not pinned**, so future installs may get untested versions.
 - **The Render configuration has not been run against a live Render account.**
@@ -433,7 +436,7 @@ Screenshots are not included yet. Add reviewed, privacy-safe product screenshots
 - Authentication, per-user history, rate limiting, and retention settings (required before a public deployment with history).
 - ATS keyword coverage, experience, and education analysis.
 - Explainable semantic scoring.
-- Pinned dependency versions and frontend code splitting.
+- Pinned dependency versions.
 - Accessibility review.
 
 ## License
