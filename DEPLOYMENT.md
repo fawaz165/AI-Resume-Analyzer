@@ -1,6 +1,6 @@
 # Deployment Guide (Render Blueprint)
 
-> **Status: Prepared, not deployed.** This repository includes [render.yaml](render.yaml), environment-variable configuration, and an optional Ollama container ([deploy/ollama/](deploy/ollama/Dockerfile)). Nothing has been deployed to a live Render account yet. Review **Security Warnings** before exposing this application publicly.
+> **Status: Prepared, not deployed.** This repository includes [render.yaml](render.yaml), environment-variable configuration, and an optional Ollama container ([deploy/ollama/](deploy/ollama/Dockerfile)). Nothing has been deployed to a live Render account yet. Review **Security Warnings** and [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md) before exposing this application publicly.
 
 ---
 
@@ -19,6 +19,7 @@
 Full reference is in [backend/.env.example](backend/.env.example) and [render.yaml](render.yaml).
 
 ### Backend (`resumeai-api`)
+- `PYTHON_VERSION`: Pinned to `3.11.9` in `render.yaml` to match the backend lockfiles.
 - `CORS_ORIGINS`: Exact comma-separated frontend URLs (e.g., `https://resumeai-web.onrender.com`). Restricts browser origins to this list when set.
 - `HISTORY_ENABLED`: Set **`false`** (Blueprint default) on public deployments until authentication exists; disables DB writes and returns `403` on `/api/history/*`.
 - `RESUMEAI_DB_PATH`: SQLite path on persistent disk when history is enabled (e.g., `/var/data/resumeai.db`).
@@ -36,7 +37,7 @@ Full reference is in [backend/.env.example](backend/.env.example) and [render.ya
 
 ## 3. Deploying with `render.yaml`
 
-1. Verify local checks pass before pushing (`pytest -q`, `npm test`, `npm run build`) and ensure no local `.env`, database, or PDF files are staged.
+1. Verify local checks pass before pushing (`python -m pytest -q` with `backend/requirements-dev-lock.txt`, `npm test`, `npm run build`) and ensure no local `.env`, database, or PDF files are staged.
 2. Push to your Git repository, then in Render select **New -> Blueprint** and choose this repo.
 3. Supply prompted values (`CORS_ORIGINS`, `OLLAMA_BASE_URL`, `VITE_API_URL`) and apply the Blueprint (`autoDeploy` is `false`).
 4. Once Render assigns real `onrender.com` URLs, update `CORS_ORIGINS` on `resumeai-api` and `VITE_API_URL` on `resumeai-web`, then rebuild the static site.
@@ -45,7 +46,7 @@ Full reference is in [backend/.env.example](backend/.env.example) and [render.ya
 <summary>Manual Render Build & Start Commands (without Blueprint)</summary>
 
 - **Backend Build:**
-  `pip install --upgrade pip && pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
+  `pip install --upgrade pip && pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt && pip install -r requirements-lock.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
 - **Backend Start:**
   `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
 - **Backend Health Check:** `/api/health`
@@ -69,4 +70,6 @@ Resolve these before opening the deployment to untrusted users:
 2. **No Rate Limiting:** `POST /api/resumes/parse` runs CPU-heavy embeddings and serialized Ollama calls; add reverse-proxy or app-level rate limiting to prevent resource exhaustion.
 3. **Keep Ollama Private:** Ollama has no built-in authentication—host it only on Render's private network (`deploy/ollama/`) and never expose port `11434` publicly.
 4. **No Native OCR on Standard Python Runtime:** Tesseract (`TESSDATA_PREFIX`) is not included in Render's Python runtime; scanned PDFs without selectable text return HTTP `422`.
-5. **Unpinned Dependencies & Retention:** Lock package versions before production release; local SQLite (`resumeai.db`) has no automatic retention expiry or app-level encryption at rest.
+5. **Data Retention, Encryption & Container Tags:** Backend Python packages are pinned in [requirements-torch-cpu.txt](backend/requirements-torch-cpu.txt) and [requirements-lock.txt](backend/requirements-lock.txt), whereas [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) still uses `ollama/ollama:latest` and should be pinned before production. Local SQLite (`resumeai.db`) also lacks automatic retention expiry or application-level encryption at rest.
+
+For the full security audit, synthetic demo instructions, and mandatory vs. optional production fixes, see [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md).

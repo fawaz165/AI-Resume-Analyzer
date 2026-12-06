@@ -17,12 +17,13 @@ services:
     rootDir: backend
     # PyTorch + all-MiniLM-L6-v2 do not fit in the 512 MB free instance.
     plan: standard
-    # CPU-only PyTorch keeps the build small, then all-MiniLM-L6-v2 is cached
-    # inside the project directory so the running service never downloads it.
+    # CPU-only PyTorch is installed first from the CPU wheel index, then locked PyPI
+    # runtime dependencies are installed without CUDA packages, and all-MiniLM-L6-v2
+    # is cached inside the project directory so the running service never downloads it.
     buildCommand: >-
       pip install --upgrade pip &&
-      pip install torch --index-url https://download.pytorch.org/whl/cpu &&
-      pip install -r requirements.txt &&
+      pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt &&
+      pip install -r requirements-lock.txt &&
       python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
     # Render injects PORT at runtime; bind to all interfaces on that port.
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'

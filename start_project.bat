@@ -133,8 +133,12 @@ if not exist "%BACKEND_DIR%\app\main.py" (
     echo ERROR: backend\app\main.py was not found. Expected FastAPI entry point: app.main:app
     exit /b 1
 )
-if not exist "%BACKEND_DIR%\requirements.txt" (
-    echo ERROR: backend\requirements.txt was not found.
+if not exist "%BACKEND_DIR%\requirements-torch-cpu.txt" (
+    echo ERROR: backend\requirements-torch-cpu.txt was not found.
+    exit /b 1
+)
+if not exist "%BACKEND_DIR%\requirements-lock.txt" (
+    echo ERROR: backend\requirements-lock.txt was not found.
     exit /b 1
 )
 exit /b 0
@@ -205,7 +209,7 @@ exit /b 0
 :CHECK_BACKEND_DEPS
 if not exist "%VENV_PY%" (
     echo.
-    echo Creating backend\venv and installing backend requirements...
+    echo Creating backend\venv and installing locked backend requirements...
     %PY_LAUNCHER% %PY_ARGS% -m venv "%BACKEND_DIR%\venv"
     if errorlevel 1 (
         echo ERROR: Could not create backend\venv.
@@ -215,22 +219,34 @@ if not exist "%VENV_PY%" (
         echo ERROR: The virtual environment was not created at the expected path.
         exit /b 1
     )
-    "%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements.txt"
-    if errorlevel 1 (
-        echo ERROR: Backend dependency installation failed.
-        exit /b 1
-    )
+    call :INSTALL_BACKEND_DEPS
+    if errorlevel 1 exit /b 1
 ) else (
-    if exist "%BACKEND_DIR%\venv\Lib\site-packages\fastapi\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\uvicorn\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\fitz\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sentence_transformers\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sklearn\__init__.py" exit /b 0
-    "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf','sentence_transformers','sklearn')) else 1)" >nul 2>&1
+    if exist "%BACKEND_DIR%\venv\Lib\site-packages\fastapi\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\uvicorn\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\fitz\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\torch\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sentence_transformers\__init__.py" if exist "%BACKEND_DIR%\venv\Lib\site-packages\sklearn\__init__.py" exit /b 0
+    "%VENV_PY%" -c "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(m) for m in ('fastapi','uvicorn','pymupdf','torch','sentence_transformers','sklearn')) else 1)" >nul 2>&1
     if errorlevel 1 (
-        echo Required FastAPI/AI packages are missing; installing requirements...
-        "%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements.txt"
-        if errorlevel 1 (
-            echo ERROR: Backend dependency installation failed.
-            exit /b 1
-        )
+        echo Required FastAPI/AI packages are missing; installing locked requirements...
+        call :INSTALL_BACKEND_DEPS
+        if errorlevel 1 exit /b 1
     )
+)
+exit /b 0
+
+:INSTALL_BACKEND_DEPS
+"%VENV_PY%" -m pip install --upgrade pip
+if errorlevel 1 (
+    echo ERROR: Failed to upgrade pip in backend\venv.
+    exit /b 1
+)
+"%VENV_PY%" -m pip install --index-url https://download.pytorch.org/whl/cpu -r "%BACKEND_DIR%\requirements-torch-cpu.txt"
+if errorlevel 1 (
+    echo ERROR: CPU PyTorch installation failed.
+    exit /b 1
+)
+"%VENV_PY%" -m pip install -r "%BACKEND_DIR%\requirements-lock.txt"
+if errorlevel 1 (
+    echo ERROR: Backend dependency installation failed.
+    exit /b 1
 )
 exit /b 0
 

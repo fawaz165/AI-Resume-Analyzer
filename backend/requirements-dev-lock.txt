@@ -1,0 +1,6 @@
+# Locked backend test/development dependencies built on top of requirements-lock.txt.
+# Install CPU PyTorch first via requirements-torch-cpu.txt, then install this file.
+-r requirements-lock.txt
+iniconfig==2.3.1
+pluggy==1.7.0
+pytest==9.2.0

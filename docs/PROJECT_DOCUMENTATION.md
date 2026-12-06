@@ -25,7 +25,7 @@ flowchart TD
 ### 1.2 Request Workflow (`POST /api/resumes/parse`)
 
 1. **Upload:** The user selects a PDF resume (up to `5 MB`) and an optional job description (`up to 5,000` chars in the UI; `10,000` API limit), sent via Axios with a `300s` timeout.
-2. **PDF Extraction:** FastAPI reads the PDF strictly in memory with PyMuPDF (`fitz`), strips icon-font glyphs, cleans Unicode text, runs optional Tesseract OCR if available, and closes all file handles.
+2. **PDF Extraction:** FastAPI receives the multipart upload via Starlette's `UploadFile` (`SpooledTemporaryFile`, holding uploads up to `1 MB` in memory and potentially spooling larger files up to `5 MB` to a temporary OS file until closed). `resume_parser.py` reads the stream into an in-memory buffer with PyMuPDF (`fitz`), strips icon-font glyphs, cleans Unicode text, runs optional Tesseract OCR if available, and closes all handles without saving PDFs to persistent storage.
 3. **Skill and Requirement Analysis:** Normalized skill extraction matches `139` skills across `8` categories, maps related-skill evidence separately, and classifies job-description lines into mandatory or nice-to-have requirements.
 4. **Scoring and Recommendations:** `job_matcher.py` computes exact coverage, chunked `all-MiniLM-L6-v2` semantic similarity, and the weighted overall score. After redacting emails, phone numbers, URLs, and guessed first-line names, Ollama (`deepseek-r1:1.5b`) runs up to `3` validated attempts.
 5. **Results and History Persistence:** FastAPI returns scores, requirement statuses, and filtered recommendations to React. When `HISTORY_ENABLED=true`, only summary metadata (filename, timestamp, scores, skill maps, and recommendations—never PDF bytes, raw resume text, full JDs, or quoted requirement lines) is saved in SQLite (`backend/data/resumeai.db`).
@@ -86,7 +86,7 @@ flowchart TD
 
 ## 4. Privacy & Security Controls
 
-- **In-Memory Parsing:** Uploaded PDFs are read as byte streams and closed immediately after text extraction.
+- **Temporary Processing vs. Persistent Storage:** Starlette's `SpooledTemporaryFile` keeps multipart uploads in memory up to `1 MB` and may temporarily spool larger uploads (up to `5 MB`) to an OS temp file while parsing the request; `resume_parser.py` reads the stream into an in-memory PyMuPDF buffer and closes all handles on completion without saving uploaded PDFs to persistent application disk or SQLite.
 - **Minimal SQLite Schema:** `analysis_history` stores only `id`, `created_at`, `filename`, page/char counts, categorized skill maps, scores, and recommendations—never PDFs, `extracted_text`, `job_description`, or JD-quoting `requirements`.
 - **Contact Masking:** `redact_contact_info()` and `candidate_name_tokens()` strip personal identifiers before LLM prompts; the frontend preview masks contact details by default.
 
@@ -134,9 +134,9 @@ Privacy verification confirmed `0` raw emails remaining, `0` name leaks across a
 - **Small-Model Quality (`deepseek-r1:1.5b`):** Strict filters can return fewer than `3` recommendations (or `incomplete`), and rare phrasing edge cases can still occur (such as advising to learn an existing matched skill or saying *"leverage your experience"* on missing tools).
 - **Rule & Heuristic Bounds:** Extraction covers `139` catalog skills, `9` soft skills, `9` domains, experience years, degree, and portfolio rules; standalone JD role headers can return `role_title=None`, and candidate-name detection checks only `2–4` capitalized words on the first line.
 - **CPU Latency & Process Scope:** Serialized Ollama retries (`_ollama_lock`) reached `207–229s` on 3-attempt CPU runs; `_analysis_cache` and `_inflight_analyses` are single-process in-memory stores.
-- **Deployment Readiness Gaps:** No user authentication, API rate limiting, SQLite retention expiry, or encryption at rest; dependencies use open/caret ranges, and native Render Python lacks Tesseract OCR (`HTTP 422` on image-only PDFs).
+- **Deployment Readiness Gaps:** No user authentication, API rate limiting, SQLite retention expiry, or encryption at rest; Python dependencies are locked (`requirements-torch-cpu.txt`, `requirements-lock.txt`, `requirements-dev-lock.txt`), while native Render Python lacks Tesseract OCR (`HTTP 422` on image-only PDFs).
 
 ### Planned Improvements
 - Add user authentication, per-user history scoping, retention limits, and API rate limiting before public history enablement.
-- Pin dependency lockfiles and execute live Render staging deployment ([DEPLOYMENT.md](../DEPLOYMENT.md)).
+- Execute live Render staging deployment ([DEPLOYMENT.md](../DEPLOYMENT.md)).
 - Add ATS formatting checks and chunk-level explainable semantic highlights.

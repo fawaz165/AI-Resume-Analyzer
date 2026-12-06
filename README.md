@@ -27,12 +27,12 @@ A privacy-focused, full-stack resume analysis and job-matching web application. 
 
 ## Key Features
 
-- **In-Memory PDF Parsing (`PyMuPDF`):** Validates `.pdf` files up to `5 MB` without writing uploads to disk, strips icon-font glyphs, cleans Unicode text, flags undecodable fonts, and supports optional Tesseract OCR fallback.
+- **Transient PDF Parsing (`PyMuPDF`):** Validates `.pdf` files up to `5 MB` and reads the stream into an in-memory buffer without saving uploads to persistent storage (FastAPI/Starlette may temporarily spool multipart uploads larger than `1 MB` to an OS temp file until closed), strips icon-font glyphs, cleans Unicode text, flags undecodable fonts, and supports optional Tesseract OCR fallback.
 - **Skill & Requirement Analysis:** Extracts **139 canonical skills across 8 categories** (including Design & UX), maps related-skill evidence separately without inflating scores, and classifies JD lines into *must-have* vs. *nice-to-have* requirements (skills, experience years, portfolio, degree, domain, soft skills).
 - **Hybrid Scoring:** Combines exact skill match coverage (`match_score`) with chunked `all-MiniLM-L6-v2` cosine similarity (`semantic_score`) into `overall_score = 0.4 * match_score + 0.6 * semantic_score`.
 - **Grounded Local LLM Recommendations (`deepseek-r1:1.5b`):** Runs up to 3 validated generation attempts via Ollama, filtering out incomplete lines, third-person references, candidate names, invented numbers, echoed input, and duplicate points—never substituting fake templates.
-- **Interactive Analytics & History:** Code-split React dashboard with Recharts visualizations, privacy-masked extracted text preview, an **Analysis History** manager (list, inspect, delete), and a **Career Insights** trend view powered by local `sqlite3` (`backend/data/resumeai.db`).
-- **Privacy by Design:** Redacts emails, phone numbers, and profile/web URLs before calling Ollama, and never saves uploaded PDFs, raw resume text, job descriptions, or quoted JD requirements to SQLite.
+- **Interactive Analytics & History:** Code-split React dashboard with Recharts visualizations, contact-masked extracted text preview, an **Analysis History** manager (list, inspect, delete), and a **Career Insights** trend view powered by local `sqlite3` (`backend/data/resumeai.db`).
+- **Privacy Controls:** Contact details are redacted before sending text to the local Ollama model, and PDFs, extracted resume text, job descriptions, and quoted JD requirements are not saved to SQLite (see [Privacy](#privacy)).
 
 ---
 
@@ -54,7 +54,7 @@ A privacy-focused, full-stack resume analysis and job-matching web application. 
 React + Vite SPA (Dashboard / Analysis History / Career Insights)
    │
    ├── GET  /api/health
-   ├── POST /api/resumes/parse  ──► PyMuPDF (in-memory)
+   ├── POST /api/resumes/parse  ──► PyMuPDF (transient upload stream)
    │                                  ├── Regex Skill & Requirement Extractors
    │                                  ├── all-MiniLM-L6-v2 Semantic Matcher
    │                                  ├── PII Redaction ──► Ollama (deepseek-r1:1.5b)
@@ -77,8 +77,10 @@ For module-level architecture, data-flow diagrams, and scoring formulas, see [do
 cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-# Optional: pull local LLM and pre-cache embedding model
+python -m pip install --upgrade pip
+pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt
+pip install -r requirements-lock.txt
+# Optional: install test deps (pip install -r requirements-dev-lock.txt), pull Ollama LLM, and cache MiniLM
 ollama pull deepseek-r1:1.5b
 .\venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
@@ -100,7 +102,7 @@ Open **<http://localhost:5173>** (API docs at **<http://127.0.0.1:8000/docs>**).
 | :--- | :--- |
 | `GET /api/health` | Backend liveness check |
 | `POST /api/resumes/parse` | Accepts multipart `file` (`.pdf`, <= 5 MB) and optional `job_description`; returns extracted text, skills, scores, requirements, recommendations, and `analysis_id` |
-| `GET /api/history` | Lists saved privacy-safe analysis summaries (`403` when `HISTORY_ENABLED=false`) |
+| `GET /api/history` | Lists saved analysis summaries (`403` when `HISTORY_ENABLED=false`) |
 | `GET /api/history/{id}` | Retrieves a saved analysis detail without raw PDF/text/JD |
 | `DELETE /api/history/{id}` | Deletes a saved analysis record |
 | `GET /api/history/insights` | Aggregates averages, category coverage, recurring gaps, and score trends |
@@ -113,10 +115,20 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 
 | Verification Check | Command | Result |
 | :--- | :--- | :--- |
-| **Backend Suite** | `.\venv\Scripts\python.exe -m pytest -q` (with `requirements-dev.txt`) | **170 passed, 1 skipped** (optional `RESUMEAI_LOCAL_RESUME` check; passes `5/5` when set) |
+| **Backend Suite** | `.\venv\Scripts\python.exe -m pytest -q` (with `requirements-dev-lock.txt`) | **170 passed, 1 skipped** (optional `RESUMEAI_LOCAL_RESUME` check; passes `5/5` when set) |
 | **Frontend Unit Tests** | `npm test` | **34 passed, 0 failed** |
 | **Frontend Production Build** | `npm run build` | **Passed** (`vite build`, code-split chunks with no warnings) |
 | **Live Integration Validation** | Real resume PDF (`RESUMEAI_LOCAL_RESUME`) + `all-MiniLM-L6-v2` + `deepseek-r1:1.5b` across 3 roles (Product Designer, ML Engineer, Python Developer) | Verified icon-glyph cleanup, contact redaction (`0` email/name leaks), semantic discrimination (`37.5%` / `51.5%` / `55.7%`), and `62s`–`229s` CPU latency |
+
+---
+
+## Privacy
+
+- **Temporary Upload Handling vs. Persistent Storage:** Application code reads uploaded PDFs as byte streams with `PyMuPDF` and closes all handles when the request finishes—never saving uploaded files to persistent application storage or SQLite. Because FastAPI/Starlette parses multipart uploads with `SpooledTemporaryFile` (`1 MB` threshold), uploads larger than `1 MB` (up to the `5 MB` limit) may temporarily spool to an OS temp file during request parsing before being closed and removed.
+- **Excluded Text & JD Data:** Extracted resume text, full job descriptions, and quoted JD requirements are not stored in SQLite.
+- **What SQLite Stores:** When history is enabled, `backend/data/resumeai.db` stores uploaded filenames, timestamps, page/character counts, scores, skill information, and generated recommendations. Because filenames and recommendations may still contain personal information, stored records are not anonymous.
+- **Pre-LLM Contact Redaction:** Email addresses, phone numbers, profile links, URLs, and heuristic first-line names are masked before sending text to the local Ollama model.
+- **Public Deployment Warning:** The `/api/history` endpoints have no authentication, so history should remain disabled (`HISTORY_ENABLED=false`, the default in [render.yaml](render.yaml)) on public deployments.
 
 ---
 
@@ -134,6 +146,7 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 
 - [Technical Project Documentation](docs/PROJECT_DOCUMENTATION.md) — system architecture, modules, scoring methodology, and validation metrics
 - [Deployment Guide](DEPLOYMENT.md) — Render setup, environment variables, and security checklist
+- [Security Audit & Secure Demo Plan](docs/SECURE_DEMO_PLAN.md) — security review, synthetic demo setup, and production hardening roadmap
 
 ## License
 

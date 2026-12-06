@@ -1,0 +1,4 @@
+# CPU-only PyTorch lock for Python 3.11 (Linux CI/Render and Windows local dev).
+# Keep separate from requirements-lock.txt so CUDA packages are never pulled from PyPI.
+# Install first: pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt
+torch==2.15.0+cpu
