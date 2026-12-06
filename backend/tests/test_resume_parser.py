@@ -92,7 +92,7 @@ def test_scanned_image_only_pdf_explains_ocr_limit():
     response = upload(make_pdf("", image_only=True))
 
     assert response.status_code == 422
-    assert "OCR is not implemented" in response.json()["detail"]
+    assert "OCR is not available" in response.json()["detail"]
 
 
 def test_health_endpoint_still_works():

@@ -8,6 +8,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from app.config import history_enabled, max_job_description_chars
+from app.database import HistoryDatabaseError, save_analysis_record
 from app.services.job_matcher import match_resume_to_job
 from app.services.recommendation_service import RecommendationResult, generate_recommendations
 from app.services.resume_parser import ResumeParseError, parse_resume_pdf
@@ -22,10 +24,14 @@ _CACHE_TTL_SECONDS = 600.0
 _CACHE_MAX_ENTRIES = 8
 _inflight_analyses: dict[str, asyncio.Future] = {}
 _analysis_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+# Response fields that quote the job description; history stores summaries only.
+_NOT_SAVED_TO_HISTORY = frozenset({"requirements"})
 
 
 class ResumeParseResponse(BaseModel):
     success: bool = True
+    analysis_id: str | None = None
+    created_at: str | None = None
     filename: str
     total_pages: int
     character_count: int
@@ -42,6 +48,13 @@ class ResumeParseResponse(BaseModel):
     missing_skill_count: int = 0
     job_skills: dict[str, list[str]] = Field(default_factory=dict)
     job_skill_count: int = 0
+    # Missing job skill -> related resume evidence. Shown separately; never counted in match_score.
+    related_skills: dict[str, list[str]] = Field(default_factory=dict)
+    # Job-description requirements with priority and status; see requirement_extractor.evaluate_requirements.
+    # Returned to the user only: it quotes job-description lines, so it is never written to history.
+    requirements: dict = Field(default_factory=dict)
+    extraction_warnings: list[str] = Field(default_factory=list)
+    ocr_used: bool = False
     recommendations: list[str] = Field(default_factory=list)
     recommendations_available: bool = False
     recommendations_status: str = "skipped"
@@ -122,6 +135,8 @@ async def _run_ai_pipeline(
             match_score=job_match.match_score,
             semantic_score=job_match.semantic_score,
             overall_score=job_match.overall_score,
+            related_skills=job_match.related_skills,
+            requirements=job_match.requirements,
         )
         llm_elapsed = time.perf_counter() - llm_start
 
@@ -146,6 +161,8 @@ async def _run_ai_pipeline(
         "missing_skill_count": job_match.missing_skill_count,
         "job_skills": job_match.job_skills,
         "job_skill_count": job_match.job_skill_count,
+        "related_skills": job_match.related_skills,
+        "requirements": job_match.requirements,
         "recommendations": llm_result.recommendations,
         "recommendations_available": llm_result.available,
         "recommendations_status": llm_result.status,
@@ -165,6 +182,13 @@ async def parse_resume(
     job_description: str | None = Form(default=None),
 ) -> ResumeParseResponse:
     total_start = time.perf_counter()
+    max_jd_chars = max_job_description_chars()
+    if job_description is not None and len(job_description) > max_jd_chars:
+        await file.close()
+        raise HTTPException(
+            status_code=422,
+            detail=f"The job description exceeds the {max_jd_chars:,}-character limit.",
+        )
     try:
         pdf_start = time.perf_counter()
         parsed = await parse_resume_pdf(file)
@@ -193,6 +217,22 @@ async def parse_resume(
             _inflight_analyses[cache_key] = future
             try:
                 analysis = await _run_ai_pipeline(parsed.extracted_text, job_description, request)
+                if not history_enabled():
+                    analysis = {**analysis, "analysis_id": None, "created_at": None}
+                else:
+                    try:
+                        saved_meta = await run_in_threadpool(
+                            save_analysis_record,
+                            filename=parsed.filename,
+                            total_pages=parsed.total_pages,
+                            character_count=parsed.character_count,
+                            **{key: value for key, value in analysis.items() if key not in _NOT_SAVED_TO_HISTORY},
+                        )
+                        analysis = {**analysis, **saved_meta}
+                    except HistoryDatabaseError as exc:
+                        logger.warning("Skipping history persistence due to database error: %s", exc)
+                        analysis = {**analysis, "analysis_id": None, "created_at": None}
+
                 # Cache completed runs (skip caching transient LLM timeouts/unavailable runs so a manual retry can succeed).
                 has_jd = bool(job_description and job_description.strip())
                 if not has_jd or analysis["recommendations_status"] in ("available", "skipped"):
@@ -211,6 +251,8 @@ async def parse_resume(
             total_pages=parsed.total_pages,
             character_count=parsed.character_count,
             extracted_text=parsed.extracted_text,
+            extraction_warnings=parsed.extraction_warnings,
+            ocr_used=parsed.ocr_used,
             **analysis,
         )
     except ResumeParseError as exc:

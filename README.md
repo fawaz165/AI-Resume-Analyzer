@@ -1,8 +1,8 @@
 # AI Resume Analyzer & Job Matching System
 
-AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive React analytics dashboard, in-memory PDF text extraction, regex-based technical skill extraction, hybrid skill + semantic similarity matching (`all-MiniLM-L6-v2`), local Ollama LLM recommendations (`deepseek-r1:1.5b`), and a FastAPI health service. ATS scoring and persistent history remain planned features.
+AI Resume Analyzer is a resume-analysis and job-matching project. The current version provides a responsive React analytics dashboard and Analysis History view, in-memory PDF text extraction, regex-based technical skill extraction, hybrid skill + semantic similarity matching (`all-MiniLM-L6-v2`), local Ollama LLM recommendations (`deepseek-r1:1.5b`), SQLite history persistence (`backend/data/resumeai.db`), and a FastAPI health service. Render deployment configuration is prepared (see [DEPLOYMENT.md](DEPLOYMENT.md)); the app has not been deployed yet. ATS scoring remains a planned feature.
 
-> **Current status:** PDF text extraction, technical skill extraction, exact skill matching, `all-MiniLM-L6-v2` semantic similarity, local Ollama `deepseek-r1:1.5b` recommendations, and the Recharts analytics dashboard are implemented. ATS scoring and persistent analysis history remain planned.
+> **Current status:** PDF text extraction, technical skill extraction, exact skill matching, `all-MiniLM-L6-v2` semantic similarity, local Ollama `deepseek-r1:1.5b` recommendations, Recharts analytics dashboard, and privacy-first SQLite analysis history are implemented and tested. Render deployment is **prepared but not performed**: a Blueprint (`render.yaml`), environment-variable configuration, and deployment guide exist, but nothing has been deployed. The history API has no authentication; read [Security and limitations](#security-and-limitations) before any public deployment. ATS scoring remains planned.
 
 ## Problem statement
 
@@ -20,48 +20,70 @@ Job seekers often have to guess how well their resume fits a role, which skills 
 
 ### Available in the current foundation
 
-- Responsive React and Vite dashboard with placeholder navigation.
+- Responsive React and Vite workspace with **Resume Analysis** and **Analysis History** views.
 - PDF resume selection, drag and drop, removal, and 5 MB file-size validation.
 - Job-description text entry, character counter, clear action, and sample description.
 - In-memory extraction of selectable text from every page of a PDF, with filename, page count, and character count.
 - Regex-based technical skill extraction across programming languages, frameworks, AI/ML, databases, cloud, DevOps, and networking with alias normalization and deduplication.
 - Categorized skill chips, hybrid overall score (`0.4 × match_score + 0.6 × semantic_score`), `all-MiniLM-L6-v2` semantic similarity, local Ollama `deepseek-r1:1.5b` recommendations, Recharts visualizations, resume strengths, improvement areas, and expandable extracted-text preview.
+- Privacy-first SQLite history (`backend/data/resumeai.db`) storing only timestamps, filenames, scores, matched/missing/detected skill summaries, and AI recommendations—never raw PDFs, full resume text, or full job descriptions.
+- Analysis History page to inspect, reopen, and delete saved analysis records via `/api/history`.
 - Live backend health check through the FastAPI `/api/health` endpoint.
 - Windows launcher with start, stop, and exit options (`start_project.bat`).
+- Environment-variable configuration for the port, API URL, CORS origins, SQLite path, Ollama endpoint/model, history on/off switch, and job-description length limit.
+- Render deployment preparation: `render.yaml` Blueprint (static frontend + FastAPI web service + persistent disk), optional Ollama container in `deploy/ollama/`, and [DEPLOYMENT.md](DEPLOYMENT.md).
+- Recommendation output filtering that removes unfinished sentences, `<think>` reasoning blocks, lines the model copied from the resume or job description, lines that imply experience with a missing skill, lines longer than 2 sentences or 40 words, generic filler ("in a clear and relevant way"), and repeats. The advice about a gap names one missing skill and tells you to learn it through a small project.
+- Up to 3 real generation attempts (`OLLAMA_MAX_ATTEMPTS`, rising temperature 0.3 / 0.5 / 0.7), sharing one `OLLAMA_TIMEOUT_SECONDS` budget, to collect exactly 3 recommendations that pass the checks. Retries stop as soon as 3 pass. If fewer pass, the API returns those and says how many and why; it never fills the gap with generated text.
+- **Career Insights** page built from SQLite history: average overall, exact and semantic scores, pooled skill coverage, strongest skill categories, recurring missing skills, and a score trend chart (`GET /api/history/insights`).
+- **Job-description requirement analysis**: besides catalog skills, the job description is read for years of experience, portfolio, degree, domain background (for example data-rich products, SaaS) and soft skills (communication, collaboration, leadership and others). Each requirement is marked **must-have** or **nice-to-have** from its section heading ("Nice to have", "Bonus", "Preferred") or wording ("is a plus"), and checked against the resume as met, missing or can't verify. Job-description lines that ask for something the analyzer does not understand are listed as **not recognized**, and the dashboard labels the result *Comprehensive*, *Partial* or *Limited*, so a 100% exact match is never presented as a complete assessment when part of the job description could not be checked.
+- **Design & UX skills**: Figma, Adobe XD, Photoshop, Framer, product, UX and UI design, UX research, usability testing, prototyping, wireframing, design systems, journey mapping, user flows, information architecture, accessibility (WCAG), A/B testing and more.
+- **Related-skill evidence** (for example XGBoost as evidence for Machine Learning), shown separately as "related evidence" and never counted in the exact-match score.
+- Explicit match coverage everywhere a score appears ("3 of 7 recognized job skills"), with a low-confidence warning when fewer than 3 job skills were recognized.
+- Card 04 "Gaps, strengths & next steps": biggest skill gap, strongest area for the role, related evidence, low-confidence notice, and a learning-focused next step. Card 03 is labelled "AI Insights & Recommendations" and still shows the model name.
+- Email addresses and phone numbers are hidden in the extracted-text preview (with a reveal toggle), and contact details and profile links are removed from the text sent to the LLM.
+- Safe Unicode clean-up of extracted PDF text (NFC, ligatures, odd spaces, zero-width characters), removal of icon-font glyphs (such as FontAwesome icons that appear as `§`), detection of undecodable text with a visible warning, and an OCR fallback when Tesseract is installed.
+- Code-split frontend: the results, history and insights views and the charting library load on demand.
 
 ### Planned
 
 - ATS keyword coverage and formatting checks.
 - Experience and education relevance scoring.
-- Analysis history and career insights persistence.
 
 ## Technology stack
 
-| Area | Technologies |
+| Technology / Area | Technologies |
 | --- | --- |
 | Frontend | React, Vite, JavaScript, Axios, Lucide React, Recharts, CSS |
-| Backend | Python, FastAPI, Uvicorn, Python Multipart, PyMuPDF, SentenceTransformers (`all-MiniLM-L6-v2`), scikit-learn |
+| Backend | Python, FastAPI, Uvicorn, Python Multipart, PyMuPDF, SentenceTransformers (`all-MiniLM-L6-v2`), scikit-learn, sqlite3 |
 | Local LLM | Ollama (`deepseek-r1:1.5b`) via `http://127.0.0.1:11434/api/generate` |
+| Testing | pytest, FastAPI TestClient (`httpx2`), Node.js built-in test runner |
+| Deployment (prepared) | Render Blueprint (static site + Python web service + disk), Docker image for optional Ollama service |
 
 ## System architecture
 
-The React single-page application collects a resume file and job description in the browser. Axios sends both to the FastAPI parser, which reads the PDF in memory with PyMuPDF, extracts categorized technical skills with regex patterns, computes exact and semantic (`all-MiniLM-L6-v2`) match scores, requests personalized recommendations from local Ollama (`deepseek-r1:1.5b`), and returns the results. The frontend also calls the health endpoint to show whether the backend is reachable.
+The React single-page application collects a resume file and job description in the browser and also provides the Analysis History view. Axios sends uploads to the FastAPI parser, which reads the PDF in memory with PyMuPDF, extracts categorized technical skills with regex patterns, computes exact and semantic (`all-MiniLM-L6-v2`) match scores, requests personalized recommendations from local Ollama (`deepseek-r1:1.5b`), persists privacy-safe summary metadata to `backend/data/resumeai.db`, and returns an `analysis_id` alongside the results. The frontend also calls `/api/history` to list, open, and delete saved records and `/api/health` to check backend status.
 
 ```text
 Browser (React + Vite)
   ├── Resume selection and job description form
+  ├── Analysis History view (list / open / delete)
   ├── Axios PDF + JD upload ────────────┐
+  ├── Axios history API ────────────────┤
   └── Axios health check ───────────────┤
                                         ▼
                                FastAPI application
                                ├── GET /
                                ├── GET /api/health
+                               ├── GET / DELETE /api/history
                                └── POST /api/resumes/parse
                                       ├── PyMuPDF (in-memory)
                                       ├── Regex skill extractor
                                       ├── Exact + Semantic matcher (all-MiniLM-L6-v2)
-                                      └── Ollama recommendations (deepseek-r1:1.5b)
+                                      ├── Ollama recommendations (deepseek-r1:1.5b)
+                                      └── SQLite history (backend/data/resumeai.db)
 ```
+
+All runtime settings come from environment variables (`backend/app/config.py`, `frontend/.env`), so the same code runs locally and on Render. On Render the frontend is a static site, the backend is a Python web service listening on Render's `$PORT`, the SQLite file lives on a persistent disk, and Ollama can run as an optional private service. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Project structure
 
@@ -69,21 +91,32 @@ Browser (React + Vite)
 AI-Resume-Analyzer/
 ├── backend/
 │   ├── app/
-│   │   ├── database/          # Reserved for future persistence; resumes are not stored
+│   │   ├── database/
+│   │   │   └── history_db.py  # Built-in sqlite3 privacy-safe persistence
 │   │   ├── routes/
 │   │   │   ├── health.py
-│   │   │   └── resumes.py     # PDF parsing endpoint
+│   │   │   ├── history.py     # Analysis history list/detail/delete endpoints
+│   │   │   └── resumes.py     # PDF parsing & analysis endpoint
 │   │   ├── services/
 │   │   │   ├── job_matcher.py
 │   │   │   ├── recommendation_service.py
+│   │   │   ├── related_skills.py   # Related-skill evidence map
+│   │   │   ├── requirement_extractor.py  # Must-have / nice-to-have requirements and their status
 │   │   │   ├── resume_parser.py
 │   │   │   └── skill_extractor.py
-│   │   ├── utils/             # Shared backend helpers
+│   │   ├── utils/             # Shared helpers (privacy.py: contact-detail redaction)
+│   │   ├── config.py          # Environment-driven settings (CORS, history, limits)
 │   │   └── main.py            # FastAPI app: app.main:app
+│   ├── data/
+│   │   └── resumeai.db        # Auto-created SQLite history database (gitignored)
 │   ├── requirements.txt
 │   ├── requirements-dev.txt
 │   ├── .env.example
 │   └── tests/
+│       ├── conftest.py
+│       ├── test_deployment_config.py
+│       ├── test_quality_fixes.py
+│       ├── test_history.py
 │       ├── test_job_matcher.py
 │       ├── test_recommendation_service.py
 │       ├── test_resume_parser.py
@@ -97,18 +130,24 @@ AI-Resume-Analyzer/
 │   │   ├── App.css
 │   │   ├── index.css
 │   │   └── main.jsx
+│   ├── tests/                 # Node.js unit tests (npm test)
 │   ├── .env.example
 │   ├── package.json
 │   └── vite.config.js
+├── deploy/
+│   └── ollama/                # Optional Ollama container (Dockerfile, start.sh)
+├── .gitattributes
 ├── .gitignore
+├── DEPLOYMENT.md              # Render deployment guide
 ├── README.md
+├── render.yaml                # Render Blueprint
 └── start_project.bat
 ```
 
 ## Requirements
 
 - Python 3.10 or newer.
-- Node.js and npm (Node.js 18 or newer recommended).
+- Node.js 22 or newer and npm (`npm test` relies on `node --test` glob support).
 - Windows 10/11 for the optional batch launcher; the backend and frontend can also be started manually.
 
 ## Installation
@@ -152,7 +191,22 @@ pytest
 ollama pull deepseek-r1:1.5b
 ```
 
-Optional environment variables: `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`), `OLLAMA_MODEL` (default `deepseek-r1:1.5b`), and `OLLAMA_TIMEOUT_SECONDS` (default `30.0`). If Ollama or a model is unavailable, the API degrades gracefully and omits fabricated recommendations.
+Optional environment variables: `OLLAMA_BASE_URL` (default `http://127.0.0.1:11434`), `OLLAMA_MODEL` (default `deepseek-r1:1.5b`), `OLLAMA_TIMEOUT_SECONDS` (default `240`), `OLLAMA_NUM_PREDICT` (default `1024`), `OLLAMA_THINK` (default `true`), and `OLLAMA_MAX_ATTEMPTS` (default `3`). `deepseek-r1` always reasons before answering. With `think` on, Ollama returns that reasoning separately; with it off, Ollama 0.33 leaves the reasoning in the answer and the bullets are often cut off, so keep it on. Reasoning tokens count toward `OLLAMA_NUM_PREDICT`. If Ollama or a model is unavailable, the API degrades gracefully and returns no recommendations rather than fabricated ones.
+
+### Configuration
+
+The backend reads environment variables (it does not load `.env` files itself; `backend/.env.example` lists them). The most important ones:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CORS_ORIGINS` | local Vite origins | Comma-separated allowed frontend origins. When set, only these are allowed. `FRONTEND_ORIGIN` is still accepted as an older name. |
+| `RESUMEAI_DB_PATH` | `backend/data/resumeai.db` | SQLite history file. |
+| `HISTORY_ENABLED` | `true` | `false` disables saving and all `/api/history` endpoints (`403`). |
+| `MAX_JOB_DESCRIPTION_CHARS` | `10000` | Longer job descriptions are rejected with `422`. |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_NUM_PREDICT`, `OLLAMA_THINK`, `OLLAMA_MAX_ATTEMPTS` | see above | Ollama endpoint, model and generation settings. |
+| `VITE_API_URL` (frontend) | `http://127.0.0.1:8000` | Backend URL, inlined at build time. |
+
+The full list, including Render's `PORT`, is in [DEPLOYMENT.md](DEPLOYMENT.md#3-environment-variables).
 
 ### Frontend setup
 
@@ -164,7 +218,7 @@ npm install
 Copy-Item .env.example .env
 ```
 
-The example frontend setting is `VITE_API_URL=http://localhost:8000`. The FastAPI application allows the local Vite origin `http://localhost:5173` by default.
+The example frontend setting is `VITE_API_URL=http://127.0.0.1:8000`. With no `CORS_ORIGINS` set, the FastAPI application allows the local Vite origins `http://127.0.0.1:5173` and `http://localhost:5173`.
 
 ## Run the application
 
@@ -199,10 +253,9 @@ Local URLs:
 1. Open the frontend at `http://localhost:5173`.
 2. Select or drag a PDF resume (maximum 5 MB) into the resume area.
 3. Paste a job description, or load the sample description.
-4. Select **Analyze my resume**. The frontend sends the PDF and job description to the parser and shows its filename, page count, character count, technical skill match score, matched and missing skills by category, extracted resume skills, and an expandable extracted-text preview.
-5. Use the backend status card to check the real API health endpoint.
-
-The current version compares normalized technical skills extracted from the resume and job description; it does not yet perform semantic similarity or ATS scoring.
+4. Select **Analyze my resume**. The frontend sends the PDF and job description to the parser and shows overall, exact, and semantic similarity scores, AI recommendations, Recharts category visualizations, matched/missing skills, resume strengths, and extracted text.
+5. Open **Analysis History** in the sidebar to view, inspect, or delete past saved analysis records.
+6. Use the backend status card to check the real API health endpoint.
 
 ## PDF parsing & job matching API
 
@@ -221,6 +274,8 @@ Example success response:
 ```json
 {
   "success": true,
+  "analysis_id": "7f3c9b14-2c1d-4d4a-9b81-112233445566",
+  "created_at": "2026-12-05T14:00:00+00:00",
   "filename": "sample_resume.pdf",
   "total_pages": 2,
   "character_count": 2500,
@@ -257,18 +312,49 @@ Example success response:
   "recommendations_status": "available",
   "recommendations_message": null,
   "recommendation_model": "deepseek-r1:1.5b",
+  "related_skills": {},
+  "requirements": {
+    "items": [
+      {"label": "Figma", "kind": "skill", "category": "Design & UX", "priority": "mandatory",
+       "status": "missing", "evidence": [], "note": null},
+      {"label": "3+ years of product design experience", "kind": "experience", "category": null,
+       "priority": "mandatory", "status": "unverified", "evidence": [],
+       "note": "The resume does not state years of experience, so this cannot be checked automatically."},
+      {"label": "HTML", "kind": "skill", "category": "Programming Languages", "priority": "nice_to_have",
+       "status": "met", "evidence": ["HTML"], "note": null}
+    ],
+    "summary": {
+      "mandatory": {"total": 10, "met": 1, "missing": 7, "unverified": 2},
+      "nice_to_have": {"total": 4, "met": 2, "missing": 1, "unverified": 1}
+    },
+    "line_count": 12,
+    "recognized_line_count": 11,
+    "unrecognized_lines": ["Turn complex workflows into clear, accessible experiences"],
+    "assessment": "partial",
+    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized and 2 must-have requirements cannot be verified from the resume text."
+  },
+  "extraction_warnings": [],
+  "ocr_used": false,
   "message": "Resume text extracted successfully."
 }
 ```
 
-Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsupported formats, password-protected files, or PDFs without selectable text return HTTP 422. The parser reads the upload in memory, closes the upload and PDF document after processing, and does not write resume files or extracted text to disk or a database. Scanned PDFs need OCR, which is not included.
+Invalid/corrupt PDFs return HTTP 400, files over 5 MB return HTTP 413, and unsupported formats, password-protected files, or PDFs without selectable text return HTTP 422. The parser reads the upload in memory, closes the upload and PDF document after processing, and saves only summary metadata (`analysis_id`, timestamp, `filename`, scores, categorized skills, and AI recommendations; not `requirements`, which quotes job-description lines) into `backend/data/resumeai.db`—never raw PDF files, full extracted resume text, or full job descriptions. Scanned PDFs need OCR, which is not included.
+
+## Analysis History API
+
+- `GET /api/history?limit=50&offset=0`: Returns saved analysis history summaries sorted newest first (`items`, `total`).
+- `GET /api/history/insights?limit=200`: Aggregates the most recent saved analyses into averages (with counts), pooled coverage (`matched`/`required`), per-category coverage, recurring missing skills and a chronological score trend.
+- `GET /api/history/{analysis_id}`: Retrieves a full saved analysis record (`404` if not found) without `extracted_text`, `job_description`, or PDF data.
+- `DELETE /api/history/{analysis_id}`: Permanently deletes a saved analysis record (`404` if not found).
 
 | Status | Meaning |
 | --- | --- |
 | 200 | Text extracted successfully |
 | 400 | Empty, invalid-signature, or corrupt PDF |
 | 413 | File exceeds 5 MB |
-| 422 | Unsupported format, password protection, or no selectable text |
+| 403 | `/api/history` called while `HISTORY_ENABLED=false` |
+| 422 | Unsupported format, password protection, no selectable text, or job description longer than `MAX_JOB_DESCRIPTION_CHARS` |
 
 ## Matching algorithm overview
 
@@ -276,9 +362,62 @@ The current version extracts normalized technical skills from both the resume an
 - **Exact skill match (`match_score`)**: `matched unique job skills / total unique recognized job skills × 100` (`null` when no recognized job skills exist), plus category-grouped `matched_skills` and `missing_skills`.
 - **Semantic similarity (`semantic_score`)**: Chunked `all-MiniLM-L6-v2` embeddings with cosine similarity (`0–100`).
 - **Overall score (`overall_score`)**: `(0.4 × match_score) + (0.6 × semantic_score)` (`null` when exact skill matching or semantic scoring is unavailable).
-- **LLM recommendations**: Personalized guidance generated by local Ollama (`deepseek-r1:1.5b`) when available.
+- **Related evidence (`related_skills`)**: For each missing job skill, resume skills that are related but not the same (from a curated map in `backend/app/services/related_skills.py`). Reported separately; it never changes `match_score`.
+- **Coverage confidence**: An exact-match score based on fewer than 3 recognized job skills is flagged as low-confidence in the dashboard, history and insights.
+- **Requirements (`requirements`)**: The job description is split into lines; headings and phrases such as "is a plus" set each line's priority, and a requirement asked for firmly anywhere is a must-have. Skills, years of experience, portfolio, degree, domain and soft skills are extracted and checked against the resume: skills and portfolio are *met* or *missing*; years are compared only when the resume states them, otherwise *can't verify*; soft skills and domain are *met* when the resume names them, otherwise *can't verify* (absence is not proof). The assessment is *limited* when fewer than 3 requirements or under half of the requirement lines are recognized, *partial* when any line is unrecognized or a must-have cannot be verified, and *comprehensive* otherwise. `match_score` is unchanged: it still covers recognized skills only, which the dashboard now says explicitly.
+- **LLM recommendations**: Generated by local Ollama (`deepseek-r1:1.5b`) when available. The prompt lists the skills the resume shows separately from the missing ones, and the output is validated: a line naming a missing skill must advise learning it or building a project with it, unless it cites real related evidence. The prompt also lists missing must-haves, missing nice-to-haves and must-haves that cannot be verified, the learning bullet targets a missing must-have before any nice-to-have, and every line must name a job requirement or something on the resume; generic advice is rejected rather than replaced.
 
-**ATS keyword scoring and persistent history remain planned and are not implemented yet.**
+**ATS keyword scoring remains planned and is not implemented yet.**
+
+## Testing
+
+Backend (from `backend/`, with `requirements-dev.txt` installed):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q
+```
+
+Frontend (from `frontend/`):
+
+```powershell
+npm test
+npm run build
+```
+
+The automated tests replace the embedding model and Ollama with deterministic test doubles so they run offline in seconds. The application itself always uses the real models.
+
+### Latest results (2026-12-06, Windows 11, Python 3.11.4, Node 22.16.0)
+
+| Check | Result |
+| --- | --- |
+| Backend unit and API tests (`pytest`) | 131 passed, 1 skipped (the skipped test checks a real local resume and runs only when `RESUMEAI_LOCAL_RESUME` points to one) |
+| Frontend unit tests (`npm test`) | 26 passed |
+| Frontend production build (`npm run build`) | Succeeded with no warnings. Initial JS is about 88 kB plus a 145 kB React chunk; charts (about 433 kB) load only with results, history or insights. |
+| Live end-to-end checks against real `all-MiniLM-L6-v2` and real Ollama `deepseek-r1:1.5b` | 60 of 60 passed |
+
+The live end-to-end checks ran separate backend instances on spare ports with temporary databases and covered:
+
+- PDF text extraction, skill extraction, exact matching (58.3%), semantic similarity (78.3%), and overall score for a synthetic resume and job description.
+- Real DeepSeek recommendations: exactly 3 for each of the synthetic resume, a data-analyst resume and a real local resume in the final run, each 1 to 2 sentences and at most 40 words, with missing skills framed as something to learn. One full analysis took about 65 to 130 seconds on CPU, including retries.
+- Icon-font glyphs removed from a real local resume with no word, bullet or symbol lost, and no extraction warnings.
+- History save, list, detail, and delete, and a scan of the SQLite file confirming that it contains no resume text, job-description text, or PDF bytes.
+- Errors for a non-PDF file, missing PDF signature, corrupted PDF, empty file, file over 5 MB, image-only PDF, password-protected PDF, missing file field, and invalid history parameters.
+- Server started through a shell `--port $PORT` command, as on Render; CORS preflight accepted for the configured origin and rejected for other origins, including localhost once `CORS_ORIGINS` is set.
+- `HISTORY_ENABLED=false`: history endpoints return 403, analysis still works, and no database file is created; a job description over `MAX_JOB_DESCRIPTION_CHARS` returns 422.
+- Ollama not running (`unavailable`), model not pulled (`model_missing`), and embedding model unavailable offline (`semantic_status: unavailable`, exact matching still returned).
+- Responsive layout at 375 px, 768 px, and desktop widths with no horizontal overflow.
+
+## Security and limitations
+
+- **No authentication.** Every endpoint, including `GET`/`DELETE /api/history`, is open to anyone who can reach the backend. With history enabled, anyone can list all saved analyses (including resume filenames, which often contain names) and delete them. Set `HISTORY_ENABLED=false` for any public deployment until authentication and per-user records exist. Details are in [DEPLOYMENT.md](DEPLOYMENT.md#8-security-limitations).
+- **No rate limiting.** One analysis can use minutes of CPU, so a public instance is easy to overload.
+- **Recommendation quality is limited by the 1.5B model.** `deepseek-r1:1.5b` is small; its advice is sometimes generic, and on some runs every line is filtered out as incomplete or copied, in which case the UI says recommendations are incomplete and suggests retrying.
+- **CPU inference is slow.** A full analysis with recommendations took 25–150 seconds on the development machine.
+- **Extraction is catalog- and pattern-based.** Only the 139 skills in `skill_extractor.py`, the soft skills and domains in `requirement_extractor.py`, years of experience, portfolio and degree are recognized. Other requirements are listed as not recognized rather than guessed. Soft skills, domain background and years of experience are often not stated explicitly in a resume, so they are frequently marked *can't verify*; `match_score` counts skills only.
+- **No OCR.** Scanned or image-only PDFs are rejected.
+- **History has no retention limit or encryption** beyond what the disk provides.
+- **Dependencies are not pinned**, so future installs may get untested versions.
+- **The Render configuration has not been run against a live Render account.**
 
 ## Screenshots
 
@@ -290,12 +429,11 @@ Screenshots are not included yet. Add reviewed, privacy-safe product screenshots
 
 ## Future enhancements
 
-- Optional authenticated upload controls and retention settings.
-- NLP and semantic similarity-based matching with explainable scoring.
-- Skills, ATS keywords, experience, and education analysis.
-- Tailored improvement recommendations.
-- Persistent analysis history and dashboard visualizations.
-- Automated tests, deployment configuration, and accessibility review.
+- Authentication, per-user history, rate limiting, and retention settings (required before a public deployment with history).
+- ATS keyword coverage, experience, and education analysis.
+- Explainable semantic scoring.
+- Pinned dependency versions and frontend code splitting.
+- Accessibility review.
 
 ## License
 

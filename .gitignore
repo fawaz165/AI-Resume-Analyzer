@@ -26,6 +26,10 @@ coverage/
 *.pfx
 
 # Local databases and database journals
+backend/data/
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/data/*.db-journal
 *.db
 *.sqlite
 *.sqlite3
@@ -43,6 +47,20 @@ instance/
 *.docx
 *.odt
 *.rtf
+
+# AI model caches and weights (downloaded at setup/build time, never committed)
+.hf-cache/
+**/.hf-cache/
+.huggingface/
+huggingface/
+.ollama/
+**/sentence_transformers/
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.ckpt
 
 # Runtime state and logs
 .resumeai-*.pid

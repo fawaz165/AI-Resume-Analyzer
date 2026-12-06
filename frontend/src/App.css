@@ -103,3 +103,108 @@
 @media(max-width:1040px){.kpi-grid{grid-template-columns:repeat(2,1fr)}.charts-grid{grid-template-columns:1fr}.donut-wrap{justify-content:space-between}}
 @media(max-width:780px){.ai-cards-grid,.match-columns,.insights-grid{grid-template-columns:1fr}}
 @media(max-width:600px){.extraction-preview,.results-dashboard{padding:15px}.extraction-heading,.skills-header,.donut-wrap{align-items:flex-start;flex-direction:column}.donut-chart-box{width:100%}.donut-legend{width:100%}.kpi-grid{grid-template-columns:1fr}.extraction-stats{justify-content:flex-start}.skill-groups{grid-template-columns:1fr}.extracted-text{max-height:340px;padding:11px;font-size:10px}}
+
+/* Day 6 Analysis History styles and responsive rules */
+.history-privacy-footer{margin:16px 0 0;padding-top:12px;border-top:1px solid #eeeeF4;display:flex;align-items:center;gap:7px;font-size:10px;color:#7e8094}
+.history-hero{background:linear-gradient(110deg,#eeecff 0%,#f4f2ff 58%,#ebe9fc 100%);border:1px solid #e5e1fb;border-radius:14px;padding:24px 28px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.history-hero-copy{max-width:560px}
+.history-hero-copy h1{margin:6px 0 6px;font:700 24px/1.2 Manrope,sans-serif;letter-spacing:-.8px;color:#24233f}
+.history-hero-copy p{margin:0;font-size:11.5px;line-height:1.65;color:#6d7088}
+.history-hero-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.history-total-pill{border-radius:999px;background:#fff;border:1px solid #dfd8fb;color:#5a49c4;padding:6px 12px;font-size:10px;font-weight:700}
+.history-refresh-button,.history-back-button,.history-cancel-button{height:36px;padding:0 13px;border-radius:9px;border:1px solid #dfe0ec;background:#fff;color:#454760;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:6px;transition:all .18s}
+.history-refresh-button:hover:not(:disabled),.history-back-button:hover:not(:disabled),.history-cancel-button:hover:not(:disabled){border-color:#b8b0ee;color:#5a49c4;background:#faf9ff}
+.history-new-button{height:36px;padding:0 15px;font-size:11px}
+.history-privacy-banner{margin-top:14px;padding:11px 14px;border-radius:10px;background:#f7f6ff;border:1px solid #e7e2fb;color:#595096;font-size:10.5px;display:flex;align-items:center;gap:9px;line-height:1.5}
+.history-state-card{margin-top:16px;padding:38px 22px;border-radius:12px;background:#fff;border:1px solid #e8e7f1;text-align:center;display:grid;justify-items:center;gap:8px;box-shadow:0 5px 18px #29264a08}
+.history-state-card strong{font:700 15px Manrope,sans-serif;color:#2c2d46}
+.history-state-card p{margin:0 0 8px;max-width:440px;font-size:11px;line-height:1.6;color:#787a90}
+.history-state-icon{color:#6654d9}
+.history-state-error .history-state-icon{color:#cf4d5d}
+.history-empty-badge{width:44px;height:44px;border-radius:12px;background:#f2efff;color:#6654d9;display:grid;place-items:center}
+.history-list{margin-top:16px;display:grid;gap:12px}
+.history-card{background:#fff;border:1px solid #e8e7f1;border-radius:12px;padding:18px 20px;box-shadow:0 5px 18px #29264a08;display:grid;gap:14px}
+.history-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.history-file-meta{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.history-file-icon{width:38px;height:38px;border-radius:10px;background:#f3f1ff;color:#6654d9;display:grid;place-items:center;flex:none}
+.history-filename{margin:0;font:700 14px/1.3 Manrope,sans-serif;color:#272841;overflow-wrap:anywhere}
+.history-meta-line{margin-top:5px;display:flex;align-items:center;flex-wrap:wrap;gap:9px;font-size:10px;color:#7b7d93}
+.history-meta-line span{display:inline-flex;align-items:center;gap:4px}
+.history-id-chip{padding:2px 7px;border-radius:999px;background:#f5f5fa;border:1px solid #e7e7f0;font-family:monospace;font-size:9.5px;color:#5a5c74}
+.history-scores-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.history-score-pill{min-width:84px;padding:7px 11px;border-radius:9px;background:#fafafe;border:1px solid #ececf4;display:grid;gap:2px;text-align:right}
+.history-score-pill span{font-size:9px;color:#7f8198;font-weight:600}
+.history-score-pill strong{font:700 13px Manrope,sans-serif;color:#2c2d47}
+.history-score-overall{background:#f5f3ff;border-color:#e3dcff}
+.history-score-overall strong{color:#5947c7}
+.history-skills-summary{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding-top:12px;border-top:1px solid #f0f0f6}
+.history-skill-column{display:grid;gap:7px;align-content:start}
+.history-skill-heading{font:700 10px Manrope,sans-serif;color:#474962}
+.skill-chip-matched{background:#effaf5;border-color:#cdebd9;color:#246d51}
+.history-more-chip{border-radius:999px;background:#f4f4f9;border:1px solid #e4e4ef;color:#6d7087;padding:4px 8px;font-size:9.5px;font-weight:600}
+.history-muted-line{margin:0;font-size:10px;color:#85879c}
+.history-card-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:1px solid #f0f0f6;flex-wrap:wrap}
+.history-card-stats{display:flex;align-items:center;gap:8px;font-size:10px;color:#73758c}
+.history-dot{color:#c0c1cf}
+.history-rec-indicator{display:inline-flex;align-items:center;gap:5px;color:#5849be;font-weight:600}
+.history-card-actions,.history-detail-actions,.history-confirm-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.history-confirm-label{font-size:10.5px;font-weight:600;color:#b43b49}
+.history-open-button{height:33px;padding:0 13px;border-radius:8px;border:0;background:#6654d9;color:#fff;font-size:10.5px;font-weight:600;display:inline-flex;align-items:center;gap:5px;transition:background .18s}
+.history-open-button:hover:not(:disabled){background:#5746c7}
+.history-open-button:disabled,.history-delete-button:disabled,.history-delete-confirm:disabled{opacity:.65;cursor:not-allowed}
+.history-delete-button{height:33px;padding:0 11px;border-radius:8px;border:1px solid #f0d7dc;background:#fff7f8;color:#b84352;font-size:10.5px;font-weight:600;display:inline-flex;align-items:center;gap:5px;transition:all .18s}
+.history-delete-button:hover:not(:disabled){background:#fdecef;border-color:#e4b6bf}
+.history-delete-confirm{height:33px;padding:0 12px;border-radius:8px;border:0;background:#c93d4e;color:#fff;font-size:10.5px;font-weight:600}
+.history-delete-confirm:hover:not(:disabled){background:#b33141}
+.history-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px;flex-wrap:wrap}
+@media(max-width:780px){.history-skills-summary{grid-template-columns:1fr}.history-scores-row{width:100%}.history-score-pill{flex:1;text-align:left}}
+@media(max-width:600px){.history-hero{padding:18px 16px}.history-card{padding:15px}}
+/* Final quality pass: coverage warnings, related evidence, redaction, Card 04, Career Insights */
+.coverage-warning{display:flex;align-items:flex-start;gap:6px;margin:8px 0 0;font-size:10px;line-height:1.45;color:#a0622a}.coverage-warning svg{flex:none;margin-top:1px}
+.coverage-chip{justify-self:start;margin-top:2px;padding:2px 7px;border-radius:999px;background:#fff4e8;border:1px solid #f6dcc0;color:#a0622a;font-size:9px;font-weight:600}
+.history-score-low{border-color:#f6dcc0!important;background:#fffaf3!important}.history-coverage{display:block;font-size:9px;color:#8a8ca3;margin-top:1px}.history-coverage-warning{margin:10px 0 0}
+.llm-note{margin:10px 0 0;font-size:10px;line-height:1.5;color:#7c7f95}
+.card-insight-list{display:grid;gap:9px}.card-insight{display:grid;gap:2px}.card-insight strong{font-size:10px;letter-spacing:.02em;text-transform:uppercase;color:#4d4f66}.card-insight-gap strong{color:#b8692a}.card-insight-strength strong{color:#2f8a64}.card-insight-related strong{color:#5a49cf}.card-insight-coverage strong{color:#a0622a}
+.related-evidence-panel{margin-top:12px;border:1px solid #e4e0fb;background:#faf9ff;border-radius:11px;padding:13px 15px}.related-evidence-panel h4{display:flex;align-items:center;gap:6px}.related-evidence-note{margin:6px 0 10px;font-size:10px;color:#6f7187;line-height:1.5}
+.related-evidence-list{list-style:none;margin:0;padding:0;display:grid;gap:7px}.related-evidence-list li{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.related-evidence-arrow{font-size:10px;color:#8a8ca3}
+.skill-chip-related{background:#efedff;color:#5a49cf;border-color:#dcd7fb}
+.extraction-warning-banner{margin:12px 0 0;align-items:flex-start}.extraction-warning-banner p{margin:4px 0 0;font-size:10px;line-height:1.5}
+.redaction-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 8px;font-size:10px;color:#6f7187}
+.career-insights-page .insights-kpis{margin-top:16px}.insights-coverage-banner{margin-top:12px}.insights-trend-card{margin-top:12px}.career-insights-page .insights-grid{margin-top:12px}
+.insights-category-list,.insights-gap-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}.insights-category-top{display:flex;justify-content:space-between;gap:10px;font-size:11px;margin-bottom:5px}.insights-category-top span{color:#6f7187;font-size:10px;text-align:right}.insights-category-list small{display:block;margin-top:5px;font-size:10px;color:#7c7f95}
+.insights-gap-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.insights-gap-meta{font-size:10px;color:#6f7187}.insights-gap-recurring{font-weight:700}.insights-warning-text{color:#a0622a}
+@media(max-width:600px){.insights-category-top{flex-direction:column;gap:2px}.insights-category-top span{text-align:left}}
+/* Job requirements: must-have vs nice-to-have, recognized vs unrecognized */
+.requirements-panel{margin-top:12px;border:1px solid #ececf4;border-radius:11px;background:#fff;padding:14px 16px}
+.requirements-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.requirements-header h3{font:700 13px Manrope,sans-serif;color:#2d2e47;margin:4px 0 0}
+.requirements-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.requirements-meta .chart-badge{display:inline-flex;align-items:center;gap:4px}
+.assessment-pill{border-radius:20px;font-size:9.5px;font-weight:700;padding:4px 9px;white-space:nowrap;border:1px solid transparent}
+.assessment-comprehensive{background:#e9f7f0;color:#3c8f69;border-color:#cfeadc}
+.assessment-partial{background:#fff4e8;color:#a0622a;border-color:#f6dcc0}
+.assessment-limited,.assessment-none{background:#fff0f1;color:#b2505c;border-color:#f5d0d4}
+.requirements-message{margin:8px 0 0;font-size:10px;line-height:1.5;color:#6f7187}
+.requirements-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.requirement-column{border:1px solid #f0f0f6;border-radius:9px;padding:10px 12px;background:#fcfcff;min-width:0}
+.requirement-column-header{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px}
+.requirement-column-header h4{margin:0;font:700 11px Manrope,sans-serif;color:#3a3b55}
+.requirement-tally{font-size:9px;color:#8a8ca3}
+.requirement-list{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.requirement-item{display:flex;gap:7px;align-items:flex-start;font-size:10px;color:#45465e}
+.requirement-item>svg{flex:none;margin-top:1px}
+.requirement-met>svg{color:#47b086}.requirement-missing>svg{color:#d9773e}.requirement-unverified>svg{color:#8d8fa6}
+.requirement-line{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.requirement-line strong{font-weight:600;color:#33344d}
+.requirement-kind{font-size:8.5px;color:#8a8ca3;background:#f3f3f8;border-radius:5px;padding:1px 5px}
+.requirement-status{font-size:8.5px;font-weight:700;border-radius:5px;padding:1px 5px}
+.requirement-status-met{background:#e9f7f0;color:#3c8f69}
+.requirement-status-missing{background:#fff4e8;color:#a0622a}
+.requirement-status-unverified{background:#f1f1f6;color:#6f7187}
+.requirement-note{margin:2px 0 0;font-size:9px;line-height:1.45;color:#8a8ca3}
+.unrecognized-requirements{margin-top:10px;font-size:10px;color:#6f7187}
+.unrecognized-requirements summary{cursor:pointer;font-weight:600;color:#a0622a}
+.unrecognized-requirements ul{margin:6px 0 0;padding-left:16px;display:grid;gap:3px}
+.scope-note{color:#a0622a}
+.card-insight-unverified strong{color:#6f7187}
+@media(max-width:780px){.requirements-grid{grid-template-columns:1fr}}

@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass, field
 import json
 import logging
@@ -10,22 +11,46 @@ from typing import Iterable
 import urllib.error
 import urllib.request
 
+from app.services.requirement_extractor import (
+    DOMAIN_CATALOG,
+    SOFT_SKILL_CATALOG,
+    requirement_gaps,
+)
+from app.services.skill_extractor import extract_skills
+from app.utils.privacy import redact_contact_info
+
 logger = logging.getLogger("resumeai.timing")
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_MODEL = "deepseek-r1:1.5b"
 DEFAULT_OLLAMA_KEEP_ALIVE = "30m"
-DEFAULT_OLLAMA_TIMEOUT = 150.0
+DEFAULT_OLLAMA_TIMEOUT = 240.0
 DEFAULT_OLLAMA_NUM_CTX = 4096
-DEFAULT_OLLAMA_NUM_PREDICT = 512
+# deepseek-r1 always reasons before answering, and reasoning tokens count toward num_predict,
+# so the budget must cover reasoning plus three short bullets.
+DEFAULT_OLLAMA_NUM_PREDICT = 1024
+# With think=true Ollama returns reasoning in a separate "thinking" field. With think=false,
+# deepseek-r1:1.5b (Ollama 0.33) still reasons inside "response", often in an unclosed <think>
+# block, and runs out of tokens before writing the bullets.
+DEFAULT_OLLAMA_THINK = True
 MAX_RESUME_CHARS = 3500
 MAX_JOB_CHARS = 2500
 MAX_RECOMMENDATIONS = 3
+# Each recommendation must be short: at most two sentences and this many words.
+MAX_RECOMMENDATION_SENTENCES = 2
+MAX_RECOMMENDATION_WORDS = 40
+# When fewer than 3 lines pass the checks, ask the model again (a real new generation, never a filler)
+# up to this many attempts in total, all within OLLAMA_TIMEOUT_SECONDS.
+DEFAULT_OLLAMA_MAX_ATTEMPTS = 3
+RETRY_TEMPERATURES = (0.3, 0.5, 0.7)
+# Do not start another attempt with less time than this left in the budget.
+MIN_RETRY_SECONDS = 20.0
 
 # Serialize live Ollama requests so concurrent retries cannot pile up on Ollama's runner slot.
 _ollama_lock = threading.Lock()
 
 _TERMINAL_PUNCT_RE = re.compile(r'[.!?]["\'\)\]]*$')
+_NON_WORD_RE = re.compile(r"[^0-9a-z+#]+")
 _META_PREFIXES = (
     "here are",
     "below are",
@@ -106,48 +131,299 @@ def _is_complete_sentence(text: str) -> bool:
     return True
 
 
-def _clean_llm_output(raw_text: str, *, truncated: bool = False) -> list[str]:
-    """Strip reasoning tags, discard unfinished fragments, and return complete recommendations."""
+def _normalize_for_echo_check(text: str) -> str:
+    return _NON_WORD_RE.sub(" ", text.casefold()).strip()
+
+
+NEAR_COPY_TRIGRAM_RATIO = 0.6
+
+
+def _trigrams(words: list[str]) -> set[tuple[str, str, str]]:
+    return {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+
+
+def _is_echo_of_source(candidate: str, normalized_sources: list[str]) -> bool:
+    """True when a line is copied, or nearly copied, from the resume or job description rather than advice.
+
+    Exact copies are caught by substring match; near copies (a few words dropped or changed) by the share
+    of the line's word trigrams that also occur in a source.
+    """
+    normalized = _normalize_for_echo_check(candidate)
+    if not normalized:
+        return False
+    if any(normalized in source for source in normalized_sources):
+        return True
+    line_trigrams = _trigrams(normalized.split())
+    if len(line_trigrams) < 4:
+        return False
+    for source in normalized_sources:
+        shared = len(line_trigrams & _trigrams(source.split()))
+        if shared / len(line_trigrams) >= NEAR_COPY_TRIGRAM_RATIO:
+            return True
+    return False
+
+
+# A sentence that names a missing skill must be about acquiring it, not about already having it.
+_LEARNING_CUE_RE = re.compile(
+    r"\b(?:learn(?:ing)?|build(?:ing)?|study|studying|practi[cs]e|course|courses|certif\w*|tutorials?|"
+    r"acquire|upskill\w*|hands-on|side project|pick up|get familiar|familiari[sz]e|explore|start|begin|"
+    r"train(?:ing)?|gain|ramp(?:ing)? up|get up to speed|develop(?:ing)? (?:skills|experience|proficiency)|"
+    r"create|assemble|put together|set up|compile)\b",
+    re.IGNORECASE,
+)
+
+# Phrases from the prompt's own instructions; a line containing them is the model repeating the prompt.
+_LINE_LABEL_RE = re.compile(
+    r"^(?:\*\*)?(?:(?:bullet|line|recommendation|tip|point)\s*\d+"
+    r"|(?:first|second|third|1st|2nd|3rd)\s+(?:bullet|line|recommendation|tip|point))"
+    r"\s*(?:\([^)]*\))?\s*(?:\*\*)?\s*[:.\-\u2013\u2014]\s*",
+    re.IGNORECASE,
+)
+_INSTRUCTION_ECHO_RE = re.compile(
+    r"\bthe candidate\b|\bresume (?:SHOWS|does not show)\b|\bNOT list\b|\bgeneric advice\b"
+    r"|\bstart with [\"'“‘]?learn\b|\bname (?:one|a) small(?:, specific)? project\b"
+    r"|\bhow (?:they|he|she) can\b|^i\s|\bI (?:can|could|will|would|should|have|am)\b|\bmy (?:skills|resume|projects?|experience)\b",
+    re.IGNORECASE,
+)
+_LEARN_SKILL_RE = re.compile(r"^learn(?:ing)?\s+([A-Za-z0-9.+#-]+)", re.IGNORECASE)
+
+
+def _learned_skill(text: str) -> str | None:
+    """The skill a "Learn X ..." recommendation is about, casefolded, or None."""
+    match = _LEARN_SKILL_RE.match(text)
+    return match.group(1).rstrip(".,:;").casefold() if match else None
+
+
+# Headings or questions such as "How to present React..." are not instructions.
+_QUESTION_START_RE = re.compile(r"^(?:how|what|why|which|when|where)\b", re.IGNORECASE)
+
+DROP_REASON_LABELS = {
+    "instruction_echo": "repeated the prompt instructions",
+    "incomplete": "unfinished or too short",
+    "meta": "introductory text instead of advice",
+    "echo": "copied from the resume, job description or prompt",
+    "implies_missing_experience": "implied experience with a missing skill",
+    "duplicate": "duplicate",
+    "too_long": "longer than 2 sentences or 40 words",
+    "vague": "too vague to act on",
+    "question": "a question instead of advice",
+    "ungrounded": "not tied to a job requirement or resume evidence",
+}
+
+
+@dataclass
+class LlmOutputAnalysis:
+    """Recommendations that passed validation plus why other lines were discarded."""
+
+    recommendations: list[str] = field(default_factory=list)
+    candidate_count: int = 0
+    dropped: dict[str, int] = field(default_factory=dict)
+
+
+def _skill_pattern(skill: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![A-Za-z0-9+#])" + re.escape(skill) + r"(?![A-Za-z0-9+#])", re.IGNORECASE)
+
+
+def _implies_missing_experience(
+    candidate: str,
+    missing_skills: list[str],
+    related_skills: dict[str, list[str]],
+) -> bool:
+    """True when a line names a missing skill without advising how to learn it or citing real related evidence."""
+    mentioned = [skill for skill in missing_skills if _skill_pattern(skill).search(candidate)]
+    if not mentioned:
+        return False
+    # Look for learning cues outside skill names, so "Machine Learning" itself is not a cue.
+    without_skills = candidate
+    for skill in missing_skills:
+        without_skills = _skill_pattern(skill).sub(" ", without_skills)
+    if _LEARNING_CUE_RE.search(without_skills):
+        return False
+    # Framing real related evidence (e.g. "present your XGBoost work as machine learning experience") is honest.
+    for skill in mentioned:
+        evidence = related_skills.get(skill, [])
+        if not any(_skill_pattern(item).search(candidate) for item in evidence):
+            return True
+    return False
+
+
+_ABBREVIATION_RE = re.compile(r"\b(?:e\.g|i\.e|etc|vs|approx|incl)\.", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?]+(?=\s|$)")
+
+# Filler that names no concrete action, e.g. "Show your React skills in a clear and relevant way."
+_VAGUE_RE = re.compile(
+    r"\bin an? (?:clear|concise|relevant|effective|compelling|professional)"
+    r"(?:,? (?:and|or) (?:clear|concise|relevant|effective|compelling|professional))? (?:way|manner)\b"
+    r"|\bmake (?:your|the) resume stand out\b",
+    re.IGNORECASE,
+)
+
+
+def count_sentences(text: str) -> int:
+    """Count sentences, ignoring dots inside abbreviations and names such as e.g. or Node.js."""
+    return len(_SENTENCE_END_RE.findall(_ABBREVIATION_RE.sub("abbr", text)))
+
+
+def _is_too_long(text: str) -> bool:
+    return len(text.split()) > MAX_RECOMMENDATION_WORDS or count_sentences(text) > MAX_RECOMMENDATION_SENTENCES
+
+
+def _drop_reason(text: str) -> str | None:
+    if text.lower().startswith(_META_PREFIXES):
+        return "meta"
+    if not _is_complete_sentence(text):
+        return "incomplete"
+    return None
+
+
+def analyze_llm_output(
+    raw_text: str,
+    *,
+    truncated: bool = False,
+    source_texts: Iterable[str | None] = (),
+    missing_skills: dict[str, list[str]] | Iterable[str] | None = None,
+    related_skills: dict[str, list[str]] | None = None,
+    already_kept: Iterable[str] = (),
+    anchor_terms: Iterable[str] = (),
+) -> LlmOutputAnalysis:
+    """Strip reasoning, then keep only complete, concise, original, honest recommendations and count each rejection.
+
+    ``already_kept`` holds recommendations accepted from an earlier attempt: repeats or near repeats of
+    them count as duplicates, and only the remaining slots up to MAX_RECOMMENDATIONS are filled.
+
+    ``anchor_terms`` are job requirements and resume evidence (skill names, "portfolio", soft-skill
+    phrases). When given, a line that names none of them is generic advice and is rejected.
+    """
+    analysis = LlmOutputAnalysis()
+    kept_before = [item for item in already_kept if item]
+    slots = max(0, MAX_RECOMMENDATIONS - len(kept_before))
     if not raw_text or not raw_text.strip():
-        return []
+        return analysis
 
     # Remove closed <think>...</think> reasoning blocks, and strip any unclosed trailing <think> block.
     without_think = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE)
     without_think = re.sub(r"<think>.*$", "", without_think, flags=re.DOTALL | re.IGNORECASE).strip()
     if not without_think:
-        return []
+        return analysis
 
     candidates: list[str] = []
     for raw_line in without_think.splitlines():
         line = raw_line.strip()
         if not line or set(line) <= {"-", "*", "_", "="}:
             continue
-        cleaned = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", line).strip()
+        # Strip list markers, including doubled ones such as "- - Learn ..." or "1. - Learn ...".
+        cleaned = re.sub(r"^(?:(?:[-*•]+|\d+[.)])\s*)+", "", line).strip()
+        # Drop labels such as "Bullet 2:", "Recommendation 1 (gap) -" that the model adds before the advice.
+        cleaned = _LINE_LABEL_RE.sub("", cleaned).strip()
         cleaned = cleaned.replace("**", "").replace("`", "").strip()
         cleaned = re.sub(r"\s+", " ", cleaned)
-        if not cleaned:
-            continue
-        candidates.append(cleaned)
+        if cleaned:
+            candidates.append(cleaned)
 
-    # If Ollama reported generation stopped due to token limit, discard the trailing candidate
-    # unless it cleanly ends with terminal punctuation and balanced delimiters.
+    analysis.candidate_count = len(candidates)
+    dropped: Counter[str] = Counter()
+
+    # If generation stopped at the token limit, the trailing line is unfinished unless it is a complete sentence.
     if truncated and candidates and not _is_complete_sentence(candidates[-1]):
         candidates.pop()
+        dropped["incomplete"] += 1
 
-    items: list[str] = []
-    seen: set[str] = set()
+    # Small models sometimes repeat lines from the prompt; those are not recommendations.
+    normalized_sources = [_normalize_for_echo_check(text) for text in source_texts if text and text.strip()]
+    missing_flat = flatten_skills(missing_skills)
+    related = related_skills or {}
+
+    seen = [_normalize_for_echo_check(item) for item in kept_before]
+    # One learning recommendation per skill: a second "Learn Redis ..." line adds nothing new.
+    learned = {skill for skill in map(_learned_skill, kept_before) if skill}
+    anchors = [_skill_pattern(term) for term in dict.fromkeys(t for t in anchor_terms if t and t.strip())]
     for candidate in candidates:
-        if not _is_complete_sentence(candidate):
+        reason = _drop_reason(candidate)
+        if reason is None and normalized_sources and _is_echo_of_source(candidate, normalized_sources):
+            reason = "echo"
+        if reason is None and _INSTRUCTION_ECHO_RE.search(candidate):
+            reason = "instruction_echo"
+        if reason is None and _is_too_long(candidate):
+            reason = "too_long"
+        if reason is None and _VAGUE_RE.search(candidate):
+            reason = "vague"
+        if reason is None and ("?" in candidate or _QUESTION_START_RE.match(candidate)):
+            reason = "question"
+        if reason is None and _implies_missing_experience(candidate, missing_flat, related):
+            reason = "implies_missing_experience"
+        if reason is None and anchors and not any(pattern.search(candidate) for pattern in anchors):
+            reason = "ungrounded"
+        if reason is None and seen and _is_echo_of_source(candidate, seen):
+            reason = "duplicate"
+        if reason is None and _learned_skill(candidate) in learned:
+            reason = "duplicate"
+        if reason is not None:
+            dropped[reason] += 1
             continue
-        dedupe_key = candidate.casefold()
-        if dedupe_key in seen:
+        if len(analysis.recommendations) >= slots:
             continue
-        seen.add(dedupe_key)
-        items.append(candidate)
-        if len(items) >= MAX_RECOMMENDATIONS:
-            break
+        seen.append(_normalize_for_echo_check(candidate))
+        if _learned_skill(candidate):
+            learned.add(_learned_skill(candidate))
+        analysis.recommendations.append(candidate)
 
-    return items
+    analysis.dropped = dict(dropped)
+    return analysis
+
+
+def _clean_llm_output(
+    raw_text: str,
+    *,
+    truncated: bool = False,
+    source_texts: Iterable[str | None] = (),
+    missing_skills: dict[str, list[str]] | Iterable[str] | None = None,
+    related_skills: dict[str, list[str]] | None = None,
+) -> list[str]:
+    """Return only the validated recommendations (see analyze_llm_output)."""
+    return analyze_llm_output(
+        raw_text,
+        truncated=truncated,
+        source_texts=source_texts,
+        missing_skills=missing_skills,
+        related_skills=related_skills,
+    ).recommendations
+
+
+def describe_dropped(dropped: dict[str, int]) -> str:
+    return ", ".join(
+        f"{count} {DROP_REASON_LABELS.get(reason, reason)}" for reason, count in sorted(dropped.items()) if count
+    )
+
+
+def _format_related(related_skills: dict[str, list[str]] | None) -> str:
+    if not related_skills:
+        return "None"
+    return "\n".join(f"- {missing}: related evidence {', '.join(items)}" for missing, items in related_skills.items())
+
+
+def _pick_gap_focus(
+    missing_flat: list[str],
+    related_skills: dict[str, list[str]] | None,
+    gaps: dict[str, list[str]] | None = None,
+) -> str | None:
+    """The one missing skill the gap bullet is about.
+
+    Must-have skills come before nice-to-have ones, and skills with no related evidence on the
+    resume come first within each group.
+    """
+    if not missing_flat:
+        return None
+    related = related_skills or {}
+    mandatory = {label.casefold() for label in (gaps or {}).get("missing_mandatory", [])}
+    ordered = sorted(
+        missing_flat,
+        key=lambda skill: (bool(mandatory) and skill.casefold() not in mandatory, bool(related.get(skill))),
+    )
+    return ordered[0]
+
+
+def _format_labels(labels: list[str]) -> str:
+    return ", ".join(labels) if labels else "None"
 
 
 def _build_prompt(
@@ -158,26 +434,55 @@ def _build_prompt(
     match_score: float | None,
     semantic_score: float | None,
     overall_score: float | None,
+    related_skills: dict[str, list[str]] | None = None,
+    requirements: dict | None = None,
 ) -> str:
-    matched_text = format_skills_by_category(matched_skills)
-    missing_text = format_skills_by_category(missing_skills)
+    gaps = requirement_gaps(requirements)
+    matched_flat = flatten_skills(matched_skills)
     missing_flat = flatten_skills(missing_skills)
+    matched_text = ", ".join(matched_flat) if matched_flat else "None"
+    missing_text = ", ".join(missing_flat) if missing_flat else "None"
+    gap_focus = _pick_gap_focus(missing_flat, related_skills, gaps)
+    portfolio_missing = "Portfolio" in gaps["missing_mandatory"] + gaps["missing_nice_to_have"]
+
+    gap_rule = (
+        f"- Second bullet: start with 'Learn {gap_focus}' and name one small, specific project you could build with it. "
+        f"You do not have {gap_focus} yet, so never say or imply that you do.\n"
+        if gap_focus
+        else "- Second bullet: start with 'Build a portfolio' and name two projects from your resume to turn into case studies. "
+        "You do not have a portfolio yet, so never say or imply that you do.\n"
+        if portfolio_missing
+        else "- Second bullet: suggest one concrete project or measurable result that deepens a skill you already show.\n"
+    )
+    requirement_facts = (
+        f"- Must-have requirements the resume does NOT show: {_format_labels(gaps['missing_mandatory'])}\n"
+        f"- Nice-to-have requirements the resume does NOT show: {_format_labels(gaps['missing_nice_to_have'])}\n"
+        f"- Must-haves that cannot be verified from the resume (never claim them): {_format_labels(gaps['unverified_mandatory'])}\n"
+        if requirements
+        else ""
+    )
 
     return (
-        "You are an expert technical career advisor speaking directly to the candidate (use 'you' and imperative verbs, never third-person 'his'/'her'/'their').\n"
-        "Write exactly 3 concise, complete, specific, and actionable recommendations based strictly on the resume and job description below.\n"
-        "Strict rules:\n"
-        "1. Output ONLY 3 bullet lines starting with '- ', with no intro, numbering, or closing text.\n"
-        "2. Each bullet must be a single complete sentence (12 to 24 words) ending with a period.\n"
-        "3. Never stop mid-sentence or claim the candidate already has any skill listed under 'Missing job skills'.\n"
-        "4. Ground Bullet 1 in existing matched resume skills/projects, Bullet 2 in addressing missing job skills honestly, and Bullet 3 in tailoring resume wording to the target role.\n\n"
-        f"Scores: exact_match={match_score if match_score is not None else 'N/A'}, "
+        "You are a career coach. Write to the job seeker as 'you'; never use third person such as 'he', 'she' or 'they'.\n"
+        "FACTS (do not contradict them):\n"
+        f"- Skills the resume SHOWS (job requirements already met): {matched_text}\n"
+        f"- Job skills the resume does NOT show ({len(missing_flat)}): {missing_text}\n"
+        f"- Related resume evidence for some missing skills (partial evidence, not the same skill):\n{_format_related(related_skills)}\n"
+        f"{requirement_facts}"
+        f"- Scores: exact_match={match_score if match_score is not None else 'N/A'}, "
         f"semantic_similarity={semantic_score if semantic_score is not None else 'N/A'}, "
         f"overall={overall_score if overall_score is not None else 'N/A'}\n\n"
-        f"Candidate's matched resume skills:\n{matched_text}\n\n"
-        f"Missing job skills NOT found in resume ({len(missing_flat)}):\n{missing_text}\n\n"
-        f"Resume excerpt:\n{resume_text.strip()[:MAX_RESUME_CHARS]}\n\n"
-        f"Job description excerpt:\n{job_description.strip()[:MAX_JOB_CHARS]}\n"
+        "Write exactly 3 bullets. Each bullet is one or two short sentences, at most 35 words in total, and ends with a period.\n"
+        "Every bullet is an instruction, not a question: it names a specific skill, project or result and one concrete action.\n"
+        "- First bullet: how you can present one specific skill or project from your resume for this role.\n"
+        f"{gap_rule}"
+        "- Third bullet: how to reword your resume summary or project descriptions for this role, using only skills you already show.\n"
+        "Base every bullet on the FACTS above: a missing requirement or something your resume shows. No generic advice. "
+        "Never use 'highlight', 'emphasize', 'showcase', 'mention' or 'leverage' with a skill from the NOT list. "
+        "Do not copy sentences from the resume or job description.\n"
+        "Output only the 3 bullets, each starting with '- ', with no introduction or closing text.\n\n"
+        f"Resume excerpt:\n{redact_contact_info(resume_text).strip()[:MAX_RESUME_CHARS]}\n\n"
+        f"Job description excerpt:\n{redact_contact_info(job_description).strip()[:MAX_JOB_CHARS]}\n"
     )
 
 
@@ -197,6 +502,8 @@ def generate_recommendations(
     match_score: float | None = None,
     semantic_score: float | None = None,
     overall_score: float | None = None,
+    related_skills: dict[str, list[str]] | None = None,
+    requirements: dict | None = None,
 ) -> RecommendationResult:
     """Generate personalized recommendations using the local Ollama API and deepseek-r1:1.5b."""
     base_url = os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL).rstrip("/")
@@ -204,6 +511,7 @@ def generate_recommendations(
     keep_alive = os.getenv("OLLAMA_KEEP_ALIVE", DEFAULT_OLLAMA_KEEP_ALIVE)
     num_ctx = _read_positive_int_env("OLLAMA_NUM_CTX", DEFAULT_OLLAMA_NUM_CTX)
     num_predict = _read_positive_int_env("OLLAMA_NUM_PREDICT", DEFAULT_OLLAMA_NUM_PREDICT)
+    think = os.getenv("OLLAMA_THINK", str(DEFAULT_OLLAMA_THINK)).strip().lower() not in {"0", "false", "no", "off"}
     try:
         timeout = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", str(DEFAULT_OLLAMA_TIMEOUT)))
     except ValueError:
@@ -226,123 +534,214 @@ def generate_recommendations(
         match_score=match_score,
         semantic_score=semantic_score,
         overall_score=overall_score,
+        related_skills=related_skills,
+        requirements=requirements,
     )
+    anchor_terms = _anchor_terms(resume_text, matched_skills, missing_skills, related_skills, requirements)
+    honesty_missing = _honesty_missing(missing_skills, requirements)
 
-    payload = json.dumps(
-        {
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "think": False,
-            "keep_alive": keep_alive,
-            "options": {
-                "temperature": 0.3,
-                "num_ctx": num_ctx,
-                "num_predict": num_predict,
-            },
-        }
-    ).encode("utf-8")
+    max_attempts = _read_positive_int_env("OLLAMA_MAX_ATTEMPTS", DEFAULT_OLLAMA_MAX_ATTEMPTS)
+    # The prompt's own instructions are a source too: restating them is not advice.
+    source_texts = (resume_text, job_description, prompt.split("Resume excerpt:", 1)[0])
 
-    request = urllib.request.Request(
-        f"{base_url}/api/generate",
-        data=payload,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-        method="POST",
-    )
+    def failure(status: str, message: str) -> RecommendationResult:
+        return RecommendationResult(recommendations=[], available=False, status=status, message=message, model=model)
 
+    kept: list[str] = []
+    dropped: Counter[str] = Counter()
+    attempts = 0
+    any_text = False
+    reasoning_only = False
+    last_done_reason = ""
     start = time.perf_counter()
-    try:
-        with _ollama_lock:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw_body = response.read().decode("utf-8", errors="replace")
-        data = json.loads(raw_body)
-    except urllib.error.HTTPError as exc:
-        elapsed = time.perf_counter() - start
-        error_body = ""
+
+    # Each attempt is a real model generation. Attempts stop once 3 recommendations pass the checks,
+    # after max_attempts, or when the shared time budget runs low. Nothing is ever filled in.
+    while len(kept) < MAX_RECOMMENDATIONS and attempts < max_attempts:
+        remaining = timeout - (time.perf_counter() - start)
+        if attempts and remaining < MIN_RETRY_SECONDS:
+            break
+        temperature = RETRY_TEMPERATURES[min(attempts, len(RETRY_TEMPERATURES) - 1)]
+        attempts += 1
         try:
-            error_body = exc.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        if exc.code == 404 or "not found" in error_body.lower():
-            logger.warning("LLM generation failed in %.2fs: model %s missing", elapsed, model)
-            return RecommendationResult(
-                recommendations=[],
-                available=False,
-                status="model_missing",
-                message=f"Local Ollama model '{model}' was not found. Run 'ollama pull {model}' to enable AI recommendations.",
-                model=model,
+            data = _post_generate(
+                base_url,
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "think": think,
+                    "keep_alive": keep_alive,
+                    "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": num_predict},
+                },
+                timeout=remaining if attempts > 1 else timeout,
             )
-        logger.warning("LLM generation failed in %.2fs: HTTP %s", elapsed, exc.code)
-        return RecommendationResult(
-            recommendations=[],
-            available=False,
-            status="unavailable",
-            message=f"Ollama returned HTTP {exc.code} while generating recommendations.",
-            model=model,
+        except urllib.error.HTTPError as exc:
+            if kept:
+                logger.warning("LLM retry %d failed with HTTP %s; keeping %d recommendation(s)", attempts, exc.code, len(kept))
+                break
+            error_body = ""
+            try:
+                error_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if exc.code == 404 or "not found" in error_body.lower():
+                logger.warning("LLM generation failed in %.2fs: model %s missing", time.perf_counter() - start, model)
+                return failure(
+                    "model_missing",
+                    f"Local Ollama model '{model}' was not found. Run 'ollama pull {model}' to enable AI recommendations.",
+                )
+            logger.warning("LLM generation failed in %.2fs: HTTP %s", time.perf_counter() - start, exc.code)
+            return failure("unavailable", f"Ollama returned HTTP {exc.code} while generating recommendations.")
+        except (TimeoutError, socket.timeout):
+            logger.warning("LLM generation timed out after %.2fs (timeout=%.1fs)", time.perf_counter() - start, timeout)
+            if kept:
+                break
+            return failure("timeout", "Local Ollama request timed out before recommendations could be generated.")
+        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+            logger.warning("LLM generation unavailable after %.2fs: %s", time.perf_counter() - start, exc)
+            if kept:
+                break
+            return failure(
+                "unavailable",
+                f"Local Ollama service is unavailable at {base_url}. Start Ollama to enable AI recommendations.",
+            )
+
+        if not isinstance(data, dict):
+            if kept:
+                break
+            return failure("unavailable", "Local Ollama returned an unexpected response format.")
+
+        raw_response = str(data.get("response") or "")
+        last_done_reason = str(data.get("done_reason") or "").lower()
+        truncated = last_done_reason == "length"
+        if raw_response.strip():
+            any_text = True
+        elif truncated and str(data.get("thinking") or "").strip():
+            reasoning_only = True
+            logger.warning("LLM attempt %d spent its whole token budget (num_predict=%d) on reasoning", attempts, num_predict)
+
+        output = analyze_llm_output(
+            raw_response,
+            truncated=truncated,
+            source_texts=source_texts,
+            missing_skills=honesty_missing,
+            related_skills=related_skills,
+            already_kept=kept,
+            anchor_terms=anchor_terms,
         )
-    except (TimeoutError, socket.timeout):
-        logger.warning("LLM generation timed out after %.2fs (timeout=%.1fs)", time.perf_counter() - start, timeout)
-        return RecommendationResult(
-            recommendations=[],
-            available=False,
-            status="timeout",
-            message="Local Ollama request timed out before recommendations could be generated.",
-            model=model,
-        )
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
-        logger.warning("LLM generation unavailable after %.2fs: %s", time.perf_counter() - start, exc)
-        return RecommendationResult(
-            recommendations=[],
-            available=False,
-            status="unavailable",
-            message=f"Local Ollama service is unavailable at {base_url}. Start Ollama to enable AI recommendations.",
-            model=model,
+        kept.extend(output.recommendations)
+        dropped.update(output.dropped)
+        logger.info(
+            "LLM attempt %d (temperature=%.1f): %d candidate line(s), %d kept, total %d, dropped=%s",
+            attempts,
+            temperature,
+            output.candidate_count,
+            len(output.recommendations),
+            len(kept),
+            output.dropped,
         )
 
-    if not isinstance(data, dict):
-        return RecommendationResult(
-            recommendations=[],
-            available=False,
-            status="unavailable",
-            message="Local Ollama returned an unexpected response format.",
-            model=model,
-        )
-
-    raw_response = str(data.get("response") or "")
-    done_reason = str(data.get("done_reason") or "").lower()
-    truncated = done_reason == "length"
-    parsed = _clean_llm_output(raw_response, truncated=truncated)
     elapsed = time.perf_counter() - start
+    discarded = describe_dropped(dict(dropped))
+    attempt_note = f" across {attempts} attempts" if attempts > 1 else ""
 
-    if not parsed:
-        status = "incomplete" if raw_response.strip() else "unavailable"
-        message = (
-            "Local Ollama returned an incomplete recommendation response. Try analyzing again."
-            if status == "incomplete"
-            else "Local Ollama returned an empty recommendation response."
+    if not kept:
+        if reasoning_only and not any_text:
+            return failure(
+                "incomplete",
+                "Local Ollama returned an incomplete response: the model used its whole token budget on reasoning "
+                "before writing recommendations. Try again or raise OLLAMA_NUM_PREDICT.",
+            )
+        status = "incomplete" if any_text else "unavailable"
+        logger.warning(
+            "LLM generation produced no complete items in %.2fs (status=%s, done_reason=%s, attempts=%d)",
+            elapsed,
+            status,
+            last_done_reason,
+            attempts,
         )
-        logger.warning("LLM generation produced no complete items in %.2fs (status=%s, done_reason=%s)", elapsed, status, done_reason)
-        return RecommendationResult(
-            recommendations=[],
-            available=False,
-            status=status,
-            message=message,
-            model=model,
+        if status == "unavailable":
+            return failure(status, "Local Ollama returned an empty recommendation response.")
+        return failure(
+            status,
+            "Local Ollama returned an incomplete response: no recommendation passed quality checks"
+            + attempt_note
+            + (f" (discarded: {discarded})" if discarded else "")
+            + ". Try analyzing again.",
         )
 
     logger.info(
-        "LLM generation completed in %.2fs (model=%s, keep_alive=%s, num_predict=%d, done_reason=%s, items=%d)",
+        "LLM generation completed in %.2fs (model=%s, keep_alive=%s, num_predict=%d, attempts=%d, items=%d)",
         elapsed,
         model,
         keep_alive,
         num_predict,
-        done_reason or "stop",
-        len(parsed),
+        attempts,
+        len(kept),
     )
+    partial_message = None
+    if len(kept) < MAX_RECOMMENDATIONS:
+        partial_message = (
+            f"The local model produced {len(kept)} of {MAX_RECOMMENDATIONS} recommendations that passed quality checks"
+            + attempt_note
+            + (f"; discarded: {discarded}" if discarded else "")
+            + ". Missing recommendations are not filled in automatically."
+        )
     return RecommendationResult(
-        recommendations=parsed,
+        recommendations=kept[:MAX_RECOMMENDATIONS],
         available=True,
         status="available",
-        message=None,
+        message=partial_message,
         model=model,
     )
+
+
+def _anchor_terms(
+    resume_text: str,
+    matched_skills,
+    missing_skills,
+    related_skills: dict[str, list[str]] | None,
+    requirements: dict | None,
+) -> list[str]:
+    """Terms a grounded recommendation names: job requirements or evidence from the resume."""
+    terms = flatten_skills(extract_skills(resume_text).skills)
+    terms += flatten_skills(matched_skills) + flatten_skills(missing_skills)
+    for missing, evidence in (related_skills or {}).items():
+        terms += [missing, *evidence]
+    for item in (requirements or {}).get("items", []):
+        kind, label = item.get("kind"), item.get("label", "")
+        if kind == "skill":
+            terms.append(label)
+        elif kind == "portfolio":
+            terms += ["portfolio", "case study", "case studies"]
+        elif kind == "experience":
+            terms.append("experience")
+        elif kind == "soft_skill":
+            terms += [label, *SOFT_SKILL_CATALOG.get(label, ())]
+        elif kind == "domain":
+            terms += [label, *DOMAIN_CATALOG.get(label, ())]
+    return terms
+
+
+def _honesty_missing(missing_skills, requirements: dict | None) -> list[str]:
+    """Missing skills plus a missing portfolio: advice may say to build them, never that you have them."""
+    missing = flatten_skills(missing_skills)
+    gaps = requirement_gaps(requirements)
+    if "Portfolio" in gaps["missing_mandatory"] + gaps["missing_nice_to_have"]:
+        missing.append("portfolio")
+    return missing
+
+
+def _post_generate(base_url: str, body: dict, *, timeout: float) -> object:
+    """POST one non-streaming generation to Ollama and return the decoded JSON body."""
+    request = urllib.request.Request(
+        f"{base_url}/api/generate",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with _ollama_lock:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw_body = response.read().decode("utf-8", errors="replace")
+    return json.loads(raw_body)

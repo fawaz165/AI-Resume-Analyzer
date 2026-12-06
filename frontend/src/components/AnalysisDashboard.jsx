@@ -1,14 +1,22 @@
+import { useState } from 'react'
 import {
   AlertTriangle,
+  Eye,
+  EyeOff,
+  Link2,
   Award,
   Bot,
   Brain,
   CheckCircle2,
   Compass,
   FileSearch,
+  HelpCircle,
   Layers,
+  ListChecks,
+  LockKeyhole,
   Target,
   TrendingUp,
+  XCircle,
 } from 'lucide-react'
 import {
   Bar,
@@ -30,7 +38,49 @@ import {
   buildDashboardSummary,
   buildImprovementAreas,
   buildResumeStrengths,
+  formatAnalysisTimestamp,
+  redactContactInfo,
 } from '../utils/analysisSummary.js'
+
+const STATUS_ICONS = { met: CheckCircle2, missing: XCircle, unverified: HelpCircle }
+
+function RequirementColumn({ title, group, emptyText }) {
+  const { items, counts } = group
+  return (
+    <div className="requirement-column">
+      <div className="requirement-column-header">
+        <h4>{title}</h4>
+        {counts.total > 0 && (
+          <span className="requirement-tally">
+            {counts.met} met · {counts.missing} missing{counts.unverified ? ` · ${counts.unverified} can't verify` : ''}
+          </span>
+        )}
+      </div>
+      {items.length > 0 ? (
+        <ul className="requirement-list">
+          {items.map((item) => {
+            const Icon = STATUS_ICONS[item.status]
+            return (
+              <li key={`${item.kind}-${item.label}`} className={`requirement-item requirement-${item.status}`}>
+                <Icon size={14} aria-hidden="true" />
+                <div>
+                  <div className="requirement-line">
+                    <strong>{item.label}</strong>
+                    <span className="requirement-kind">{item.kindLabel}</span>
+                    <span className={`requirement-status requirement-status-${item.status}`}>{item.statusLabel}</span>
+                  </div>
+                  {item.note && <p className="requirement-note">{item.note}</p>}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="skills-empty">{emptyText}</p>
+      )}
+    </div>
+  )
+}
 
 function ChartTooltip({ active, payload, label }) {
   if (!active || !payload?.length) return null
@@ -56,6 +106,8 @@ export default function AnalysisDashboard({ parsedResume }) {
   const strengths = buildResumeStrengths(summary)
   const improvementAreas = buildImprovementAreas(summary)
   const careerInsights = buildCareerInsights(summary)
+  const [revealContacts, setRevealContacts] = useState(false)
+  const redactedPreview = redactContactInfo(parsedResume.extracted_text || '')
 
   const {
     skillCategories,
@@ -77,7 +129,16 @@ export default function AnalysisDashboard({ parsedResume }) {
     recommendationsAvailable,
     recommendationsMessage,
     recommendationModel,
+    recommendationsStatus,
+    coverage,
+    relatedSkills,
+    relatedCount,
+    extractionWarnings,
+    ocrUsed,
+    requirements,
+    scopeNote,
   } = summary
+  const relatedEntries = Object.entries(relatedSkills)
 
   const totalPages = parsedResume.total_pages ?? 0
   const characterCount = parsedResume.character_count ?? 0
@@ -90,11 +151,22 @@ export default function AnalysisDashboard({ parsedResume }) {
           <h2 id="extraction-title">{parsedResume.filename}</h2>
         </div>
         <div className="extraction-stats">
+          {parsedResume.created_at && <span>{formatAnalysisTimestamp(parsedResume.created_at)}</span>}
           <span>{totalPages} {totalPages === 1 ? 'page' : 'pages'}</span>
           <span>{characterCount.toLocaleString()} characters</span>
           <span>{skillCount} resume {skillCount === 1 ? 'skill' : 'skills'}</span>
         </div>
       </div>
+
+      {extractionWarnings.length > 0 && (
+        <div className="match-unavailable-banner extraction-warning-banner" role="status">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>{ocrUsed ? 'Text recovered with OCR' : 'Text extraction may be incomplete'}</strong>
+            {extractionWarnings.map((warning) => <p key={warning}>{warning}</p>)}
+          </div>
+        </div>
+      )}
 
       <div className="ai-cards-grid" aria-label="AI match scores, recommendations, and career insights">
         <article className="ai-card ai-card-overall">
@@ -118,11 +190,13 @@ export default function AnalysisDashboard({ parsedResume }) {
           )}
           <p className="ai-card-caption">
             {hasOverallScore
-              ? `Combines ${formattedMatchScore} exact skill match (${matchedCount}/${jobSkillCount}) with ${formattedSemanticScore} semantic similarity.`
+              ? `Combines ${formattedMatchScore} exact skill match (${coverage.label}) with ${formattedSemanticScore} semantic similarity.`
               : hasMatchScore
                 ? 'Overall score is unavailable because semantic similarity could not be computed.'
                 : 'Overall score is unavailable because exact skill matching requires recognized technical skills in the job description.'}
           </p>
+          {coverage.lowConfidence && <p className="coverage-warning"><AlertTriangle size={12} /> {coverage.warning}</p>}
+          {scopeNote && <p className="coverage-warning scope-note"><AlertTriangle size={12} /> {scopeNote}</p>}
         </article>
 
         <article className="ai-card ai-card-semantic">
@@ -155,22 +229,25 @@ export default function AnalysisDashboard({ parsedResume }) {
           <div className="ai-card-header">
             <div>
               <span className="eyebrow">CARD 03 · LOCAL OLLAMA LLM</span>
-              <h3>LLM recommendations</h3>
+              <h3>AI Insights &amp; Recommendations</h3>
             </div>
             <div className="kpi-icon kpi-icon-mint"><Bot size={16} /></div>
           </div>
           <div className="ai-card-meta">
             <span className="model-pill">{recommendationModel}</span>
             <span className={`status-pill ${recommendationsAvailable ? 'status-pill-ok' : 'status-pill-muted'}`}>
-              {recommendationsAvailable ? `${recommendations.length} generated` : 'Unavailable'}
+              {recommendationsAvailable ? `${recommendations.length} generated` : recommendationsStatus === 'incomplete' ? 'Incomplete' : 'Unavailable'}
             </span>
           </div>
           {recommendationsAvailable ? (
-            <ul className="llm-list">
-              {recommendations.map((item, idx) => (
-                <li key={idx}>{item}</li>
-              ))}
-            </ul>
+            <>
+              <ul className="llm-list">
+                {recommendations.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+              {recommendationsMessage && <p className="llm-note">{recommendationsMessage}</p>}
+            </>
           ) : (
             <p className="skills-empty">
               {recommendationsMessage || 'Local Ollama LLM recommendations are currently unavailable.'}
@@ -181,15 +258,18 @@ export default function AnalysisDashboard({ parsedResume }) {
         <article className="ai-card ai-card-insights">
           <div className="ai-card-header">
             <div>
-              <span className="eyebrow">CARD 04 · ANALYSIS SUMMARY</span>
-              <h3>Career insights</h3>
+              <span className="eyebrow">CARD 04 · SKILL GAP ANALYSIS</span>
+              <h3>Gaps, strengths &amp; next steps</h3>
             </div>
             <div className="kpi-icon kpi-icon-amber"><Compass size={16} /></div>
           </div>
           {careerInsights.length > 0 ? (
-            <ul className="insight-list">
-              {careerInsights.map((line, idx) => (
-                <li key={idx}>{line}</li>
+            <ul className="insight-list card-insight-list">
+              {careerInsights.map((item) => (
+                <li key={item.kind} className={`card-insight card-insight-${item.kind}`}>
+                  <strong>{item.label}</strong>
+                  <span>{item.text}</span>
+                </li>
               ))}
             </ul>
           ) : (
@@ -208,10 +288,10 @@ export default function AnalysisDashboard({ parsedResume }) {
           </div>
           <strong className={`kpi-value ${hasMatchScore ? '' : 'kpi-value-muted'}`}>{formattedMatchScore}</strong>
           <small>
-            {hasMatchScore
-              ? `${matchedCount} of ${jobSkillCount} required matched`
-              : 'No recognized job skills'}
+            {hasMatchScore ? coverage.label : 'No recognized job skills'}
           </small>
+          {coverage.lowConfidence && <span className="coverage-chip">Low confidence: only {jobSkillCount} job {jobSkillCount === 1 ? 'skill' : 'skills'}</span>}
+          {requirements.available && !requirements.isComprehensive && <span className="coverage-chip">{requirements.assessmentLabel}</span>}
         </article>
 
         <article className="kpi-card">
@@ -255,6 +335,36 @@ export default function AnalysisDashboard({ parsedResume }) {
           </small>
         </article>
       </div>
+
+      {requirements.available && (
+        <section className="requirements-panel" aria-labelledby="requirements-title">
+          <div className="requirements-header">
+            <div>
+              <span className="eyebrow">JOB REQUIREMENTS</span>
+              <h3 id="requirements-title">Must-haves vs. nice-to-haves</h3>
+            </div>
+            <div className="requirements-meta">
+              <span className="chart-badge"><ListChecks size={12} /> {requirements.lineLabel}</span>
+              <span className={`assessment-pill assessment-${requirements.assessment}`}>{requirements.assessmentLabel}</span>
+            </div>
+          </div>
+          {requirements.assessmentMessage && <p className="requirements-message">{requirements.assessmentMessage}</p>}
+          <div className="requirements-grid">
+            <RequirementColumn title="Must-have" group={requirements.mandatory} emptyText="No must-have requirements were recognized." />
+            <RequirementColumn title="Nice-to-have" group={requirements.niceToHave} emptyText="No nice-to-have requirements were recognized." />
+          </div>
+          {requirements.unrecognizedLines.length > 0 && (
+            <details className="unrecognized-requirements">
+              <summary>
+                {requirements.unrecognizedLines.length} requirement {requirements.unrecognizedLines.length === 1 ? 'line' : 'lines'} not recognized (not included in any score)
+              </summary>
+              <ul>
+                {requirements.unrecognizedLines.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
 
       <div className="charts-grid" aria-label="Skill match visualizations">
         <article className="chart-card">
@@ -430,6 +540,27 @@ export default function AnalysisDashboard({ parsedResume }) {
         </div>
       )}
 
+      {relatedCount > 0 && (
+        <div className="related-evidence-panel" aria-label="Related skill evidence">
+          <div className="match-panel-header">
+            <h4><Link2 size={14} /> Related evidence for missing skills</h4>
+            <span>{relatedCount}</span>
+          </div>
+          <p className="related-evidence-note">
+            These resume skills are related to a missing requirement but are not the same skill, so they are not counted in the {formattedMatchScore} exact match.
+          </p>
+          <ul className="related-evidence-list">
+            {relatedEntries.map(([missing, evidence]) => (
+              <li key={missing}>
+                <span className="skill-chip skill-chip-missing">{missing}</span>
+                <span className="related-evidence-arrow">related evidence:</span>
+                {evidence.map((skill) => <span key={skill} className="skill-chip skill-chip-related">{skill}</span>)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="insights-grid" aria-label="Resume strengths and improvement areas">
         <article className="insight-card insight-strengths">
           <div className="insight-header">
@@ -559,10 +690,28 @@ export default function AnalysisDashboard({ parsedResume }) {
         )}
       </div>
 
-      <details className="extracted-text-details">
-        <summary>View extracted resume text</summary>
-        <pre className="extracted-text">{parsedResume.extracted_text}</pre>
-      </details>
+      {parsedResume.extracted_text ? (
+        <details className="extracted-text-details">
+          <summary>View extracted resume text</summary>
+          {redactedPreview.count > 0 && (
+            <div className="redaction-bar">
+              <span>
+                {revealContacts
+                  ? 'Contact details are visible.'
+                  : `${redactedPreview.count} contact ${redactedPreview.count === 1 ? 'detail is' : 'details are'} hidden (email and phone).`}
+              </span>
+              <button type="button" className="history-refresh-button" onClick={() => setRevealContacts((value) => !value)} aria-pressed={revealContacts}>
+                {revealContacts ? <><EyeOff size={13} /> Hide contact details</> : <><Eye size={13} /> Reveal contact details</>}
+              </button>
+            </div>
+          )}
+          <pre className="extracted-text">{revealContacts ? parsedResume.extracted_text : redactedPreview.text}</pre>
+        </details>
+      ) : (
+        <p className="history-privacy-footer">
+          <LockKeyhole size={13} /> The PDF is processed temporarily and not retained. Saved history keeps the filename and analysis summary only, never the full resume text or job description.
+        </p>
+      )}
     </section>
   )
 }
