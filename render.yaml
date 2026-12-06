@@ -1,0 +1,102 @@
+# Render Blueprint for ResumeAI (React static site + FastAPI web service).
+#
+# This file prepares deployment; it does not deploy anything by itself.
+# See DEPLOYMENT.md for prerequisites, plan sizing, the optional Ollama service,
+# and the security limitations to resolve before exposing the app publicly.
+#
+# Values marked `sync: false` are prompted for in the Render Dashboard when the
+# Blueprint is first applied, because they depend on the URLs Render assigns.
+
+services:
+  # ---------------------------------------------------------------------------
+  # FastAPI backend
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: resumeai-api
+    runtime: python
+    rootDir: backend
+    # PyTorch + all-MiniLM-L6-v2 do not fit in the 512 MB free instance.
+    plan: standard
+    # CPU-only PyTorch keeps the build small, then all-MiniLM-L6-v2 is cached
+    # inside the project directory so the running service never downloads it.
+    buildCommand: >-
+      pip install --upgrade pip &&
+      pip install torch --index-url https://download.pytorch.org/whl/cpu &&
+      pip install -r requirements.txt &&
+      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+    # Render injects PORT at runtime; bind to all interfaces on that port.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      # Hugging Face cache lives in the project directory so the model cached
+      # during the build is present at runtime.
+      - key: HF_HOME
+        value: /opt/render/project/src/backend/.hf-cache
+      # Exact frontend origin(s), comma-separated, e.g. https://resumeai-web.onrender.com
+      - key: CORS_ORIGINS
+        sync: false
+      # SQLite history file. Point this at a mounted persistent disk; without a
+      # disk the file is lost on every deploy/restart.
+      - key: RESUMEAI_DB_PATH
+        value: /var/data/resumeai.db
+      # Keep history disabled for a public deployment until authentication is
+      # added (see DEPLOYMENT.md, "Security limitations").
+      - key: HISTORY_ENABLED
+        value: "false"
+      - key: MAX_JOB_DESCRIPTION_CHARS
+        value: "10000"
+      # Ollama endpoint, e.g. http://resumeai-ollama:11434 for a Render private
+      # service. Leave as-is and recommendations degrade to "unavailable".
+      - key: OLLAMA_BASE_URL
+        sync: false
+      - key: OLLAMA_MODEL
+        value: deepseek-r1:1.5b
+      - key: OLLAMA_TIMEOUT_SECONDS
+        value: "240"
+      # deepseek-r1 reasons before answering; keep reasoning separate and budget tokens for it.
+      - key: OLLAMA_THINK
+        value: "true"
+      - key: OLLAMA_NUM_PREDICT
+        value: "1024"
+      # Attempts to collect 3 recommendations that pass quality checks, within OLLAMA_TIMEOUT_SECONDS.
+      - key: OLLAMA_MAX_ATTEMPTS
+        value: "3"
+    disk:
+      name: resumeai-data
+      mountPath: /var/data
+      sizeGB: 1
+
+  # ---------------------------------------------------------------------------
+  # React frontend (Vite static build)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: resumeai-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm test && npm run build
+    staticPublishPath: dist
+    autoDeploy: false
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Public URL of the backend, e.g. https://resumeai-api.onrender.com
+      # (Vite inlines this at build time; redeploy after changing it.)
+      - key: VITE_API_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: X-Frame-Options
+        value: DENY

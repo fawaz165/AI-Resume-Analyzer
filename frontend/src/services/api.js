@@ -4,7 +4,7 @@ export const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://127.0.0.1:
 export const ANALYSIS_TIMEOUT_MS = 300000
 export const ANALYSIS_TIMEOUT_MESSAGE = 'AI analysis is taking longer than expected.'
 
-const api = axios.create({ baseURL: API_BASE_URL, timeout: 5000, headers: { Accept: 'application/json' } })
+const api = axios.create({ baseURL: API_BASE_URL, timeout: 10000, headers: { Accept: 'application/json' } })
 
 let inFlightAnalysis = null
 
@@ -59,4 +59,49 @@ export async function parseResume(file, jobDescription = '', options = {}) {
 
   inFlightAnalysis = requestPromise
   return requestPromise
+}
+
+export function formatHistoryError(error, fallback = 'Unable to load analysis history.') {
+  const detail = error?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (!error?.response) {
+    return 'Unable to reach the resume analysis service. Check that the backend is running.'
+  }
+  return fallback
+}
+
+export async function listAnalysisHistory({ limit = 50, offset = 0 } = {}) {
+  try {
+    const response = await api.get('/api/history', { params: { limit, offset } })
+    return response.data
+  } catch (error) {
+    throw new Error(formatHistoryError(error, 'Unable to load saved analysis history.'))
+  }
+}
+
+export async function getAnalysisHistoryRecord(analysisId) {
+  try {
+    const response = await api.get(`/api/history/${encodeURIComponent(analysisId)}`)
+    return response.data
+  } catch (error) {
+    throw new Error(formatHistoryError(error, 'Unable to open the selected analysis record.'))
+  }
+}
+
+export async function deleteAnalysisHistoryRecord(analysisId) {
+  try {
+    const response = await api.delete(`/api/history/${encodeURIComponent(analysisId)}`)
+    return response.data
+  } catch (error) {
+    throw new Error(formatHistoryError(error, 'Unable to delete the selected analysis record.'))
+  }
+}
+
+export async function getCareerInsights({ limit = 200 } = {}) {
+  try {
+    const response = await api.get('/api/history/insights', { params: { limit } })
+    return response.data
+  } catch (error) {
+    throw new Error(formatHistoryError(error, 'Unable to load career insights.'))
+  }
 }

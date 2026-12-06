@@ -1,9 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import threading
 import time
 from typing import Any
 
+from app.services.related_skills import find_related_evidence
+from app.services.requirement_extractor import evaluate_requirements
 from app.services.skill_extractor import extract_skills
 
 logger = logging.getLogger("resumeai.timing")
@@ -34,6 +36,11 @@ class JobMatchResult:
     overall_score: float | None = None
     semantic_status: str = "skipped"
     semantic_model: str = SEMANTIC_MODEL_NAME
+    # Missing job skill -> related resume evidence. Informational only; never affects match_score.
+    related_skills: dict[str, list[str]] = field(default_factory=dict)
+    # All job-description requirements (skills, experience, portfolio, soft skills, ...) with priority
+    # (mandatory / nice_to_have) and status against the resume, plus unrecognized lines.
+    requirements: dict = field(default_factory=dict)
 
 
 def reset_embedding_model_cache() -> None:
@@ -174,6 +181,7 @@ def match_resume_to_job(
     """Compare resume skills and text with job-description requirements."""
     job_extracted = extract_skills(job_description)
     semantic_score, semantic_status = compute_semantic_similarity(resume_text, job_description)
+    requirements = evaluate_requirements(job_description, resume_text, resume_skills) if job_description else {}
 
     if job_extracted.skill_count == 0:
         return JobMatchResult(
@@ -187,6 +195,7 @@ def match_resume_to_job(
             semantic_score=semantic_score,
             overall_score=None,
             semantic_status=semantic_status,
+            requirements=requirements,
         )
 
     resume_skill_lookup = {
@@ -234,4 +243,6 @@ def match_resume_to_job(
         semantic_score=semantic_score,
         overall_score=overall_score,
         semantic_status=semantic_status,
+        related_skills=find_related_evidence(missing_by_category, resume_skills),
+        requirements=requirements,
     )

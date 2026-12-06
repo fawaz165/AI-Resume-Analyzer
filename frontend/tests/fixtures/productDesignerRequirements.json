@@ -1,0 +1,343 @@
+{
+  "jd": "About the role\nWe’re looking for a Product Designer to shape thoughtful, intuitive experiences across our digital products. You’ll work closely with product managers and engineers from early discovery through launch.\n\nWhat you’ll do\n• Lead end-to-end product design, from research and journey mapping to polished UI\n• Build and maintain a scalable design system\n• Turn complex workflows into clear, accessible experiences\n• Use prototypes and user feedback to validate design decisions\n\nWhat we’re looking for\n• 3+ years of product design experience at a technology company\n• Strong Figma skills and a portfolio of shipped digital products\n• Experience with design systems, prototyping, and usability testing\n• Clear communication and close cross-functional collaboration\n• Familiarity with HTML and CSS is a plus\n\nNice to have: experience with data-rich products and accessibility standards.\n",
+  "htmlCssResume": {
+    "items": [
+      {
+        "label": "Product Design",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Collaboration",
+        "kind": "soft_skill",
+        "category": null,
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Worked closely with"
+        ],
+        "note": null
+      },
+      {
+        "label": "Journey Mapping",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Design Systems",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Prototyping",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "3+ years of product design experience",
+        "kind": "experience",
+        "category": null,
+        "priority": "mandatory",
+        "status": "unverified",
+        "evidence": [],
+        "note": "The resume does not state years of experience, so this cannot be checked automatically."
+      },
+      {
+        "label": "Figma",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Portfolio",
+        "kind": "portfolio",
+        "category": null,
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": "No portfolio link or case studies found in the resume."
+      },
+      {
+        "label": "Usability Testing",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Communication",
+        "kind": "soft_skill",
+        "category": null,
+        "priority": "mandatory",
+        "status": "unverified",
+        "evidence": [],
+        "note": "Not mentioned in the resume text; add a concrete example if you have one."
+      },
+      {
+        "label": "HTML",
+        "kind": "skill",
+        "category": "Programming Languages",
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "HTML"
+        ],
+        "note": null
+      },
+      {
+        "label": "CSS",
+        "kind": "skill",
+        "category": "Programming Languages",
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "CSS"
+        ],
+        "note": null
+      },
+      {
+        "label": "Accessibility",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "nice_to_have",
+        "status": "missing",
+        "evidence": [],
+        "note": null
+      },
+      {
+        "label": "Data-rich products",
+        "kind": "domain",
+        "category": null,
+        "priority": "nice_to_have",
+        "status": "unverified",
+        "evidence": [],
+        "note": "Not mentioned in the resume text; add a concrete example if you have one."
+      }
+    ],
+    "summary": {
+      "mandatory": {
+        "total": 10,
+        "met": 1,
+        "missing": 7,
+        "unverified": 2
+      },
+      "nice_to_have": {
+        "total": 4,
+        "met": 2,
+        "missing": 1,
+        "unverified": 1
+      }
+    },
+    "line_count": 12,
+    "recognized_line_count": 11,
+    "unrecognized_lines": [
+      "Turn complex workflows into clear, accessible experiences"
+    ],
+    "assessment": "partial",
+    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized and 2 must-have requirements cannot be verified from the resume text.",
+    "role_title": "Product Designer",
+    "role_family": "design"
+  },
+  "designerResume": {
+    "items": [
+      {
+        "label": "Product Design",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Product Design"
+        ],
+        "note": null
+      },
+      {
+        "label": "Collaboration",
+        "kind": "soft_skill",
+        "category": null,
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "collaboration"
+        ],
+        "note": null
+      },
+      {
+        "label": "Journey Mapping",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Journey Mapping"
+        ],
+        "note": null
+      },
+      {
+        "label": "Design Systems",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Design Systems"
+        ],
+        "note": null
+      },
+      {
+        "label": "Prototyping",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Prototyping"
+        ],
+        "note": null
+      },
+      {
+        "label": "3+ years of product design experience",
+        "kind": "experience",
+        "category": null,
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Resume states 5+ years of experience"
+        ],
+        "note": null
+      },
+      {
+        "label": "Figma",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Figma"
+        ],
+        "note": null
+      },
+      {
+        "label": "Portfolio",
+        "kind": "portfolio",
+        "category": null,
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "case studies"
+        ],
+        "note": null
+      },
+      {
+        "label": "Usability Testing",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "Usability Testing"
+        ],
+        "note": null
+      },
+      {
+        "label": "Communication",
+        "kind": "soft_skill",
+        "category": null,
+        "priority": "mandatory",
+        "status": "met",
+        "evidence": [
+          "communication"
+        ],
+        "note": null
+      },
+      {
+        "label": "HTML",
+        "kind": "skill",
+        "category": "Programming Languages",
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "HTML"
+        ],
+        "note": null
+      },
+      {
+        "label": "CSS",
+        "kind": "skill",
+        "category": "Programming Languages",
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "CSS"
+        ],
+        "note": null
+      },
+      {
+        "label": "Accessibility",
+        "kind": "skill",
+        "category": "Design & UX",
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "Accessibility"
+        ],
+        "note": null
+      },
+      {
+        "label": "Data-rich products",
+        "kind": "domain",
+        "category": null,
+        "priority": "nice_to_have",
+        "status": "met",
+        "evidence": [
+          "data-rich"
+        ],
+        "note": null
+      }
+    ],
+    "summary": {
+      "mandatory": {
+        "total": 10,
+        "met": 10,
+        "missing": 0,
+        "unverified": 0
+      },
+      "nice_to_have": {
+        "total": 4,
+        "met": 4,
+        "missing": 0,
+        "unverified": 0
+      }
+    },
+    "line_count": 12,
+    "recognized_line_count": 11,
+    "unrecognized_lines": [
+      "Turn complex workflows into clear, accessible experiences"
+    ],
+    "assessment": "partial",
+    "assessment_message": "Partial assessment: 1 of 12 requirement lines were not recognized.",
+    "role_title": "Product Designer",
+    "role_family": "design"
+  }
+}

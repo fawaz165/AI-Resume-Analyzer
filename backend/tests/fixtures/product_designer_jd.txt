@@ -1,0 +1,17 @@
+About the role
+We’re looking for a Product Designer to shape thoughtful, intuitive experiences across our digital products. You’ll work closely with product managers and engineers from early discovery through launch.
+
+What you’ll do
+• Lead end-to-end product design, from research and journey mapping to polished UI
+• Build and maintain a scalable design system
+• Turn complex workflows into clear, accessible experiences
+• Use prototypes and user feedback to validate design decisions
+
+What we’re looking for
+• 3+ years of product design experience at a technology company
+• Strong Figma skills and a portfolio of shipped digital products
+• Experience with design systems, prototyping, and usability testing
+• Clear communication and close cross-functional collaboration
+• Familiarity with HTML and CSS is a plus
+
+Nice to have: experience with data-rich products and accessibility standards.

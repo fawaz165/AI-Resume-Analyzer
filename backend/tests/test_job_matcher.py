@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.routes.resumes import reset_analysis_cache
 import app.services.job_matcher as job_matcher
+import app.services.recommendation_service as rs_module
 from app.services.job_matcher import chunk_text, match_resume_to_job, reset_embedding_model_cache
 
 client = TestClient(app)
@@ -66,7 +67,7 @@ def mock_ai_dependencies(monkeypatch):
                 "response": (
                     "- Emphasize your Python and FastAPI backend services directly in your summary.\n"
                     "- Highlight hands-on PostgreSQL schema and query work.\n"
-                    "- Add any React or AWS exposure if applicable, or focus on backend API ownership."
+                    "- Learn AWS basics by deploying a small React and FastAPI project to the cloud."
                 )
             }
         ),
@@ -376,7 +377,9 @@ def test_retry_for_identical_resume_and_jd_avoids_duplicate_inference(monkeypatc
     assert resp1.status_code == 200
     assert resp2.status_code == 200
     assert resp1.json() == resp2.json()
-    assert ollama_calls == 1
+    # Only 2 of 3 lines pass, so the first request retries (3 real attempts); the identical
+    # second request reuses the cached result and makes no new Ollama call.
+    assert ollama_calls == rs_module.DEFAULT_OLLAMA_MAX_ATTEMPTS
     assert any("PDF extraction completed" in rec.message for rec in caplog.records)
     assert any("AI pipeline timings" in rec.message for rec in caplog.records)
     assert any("Reusing cached analysis result" in rec.message for rec in caplog.records)

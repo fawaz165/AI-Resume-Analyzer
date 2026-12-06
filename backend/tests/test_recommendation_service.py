@@ -76,19 +76,24 @@ def test_generate_recommendations_parses_complete_bullets_and_sets_params(monkey
     assert result.model == "deepseek-r1:1.5b"
     assert captured["url"].endswith("/api/generate")
     assert captured["payload"]["model"] == "deepseek-r1:1.5b"
-    assert captured["payload"]["think"] is False
+    assert captured["payload"]["think"] is True
     assert captured["payload"]["keep_alive"] == "30m"
     assert captured["payload"]["options"]["num_ctx"] == 4096
-    assert captured["payload"]["options"]["num_predict"] == 512
-    assert DEFAULT_OLLAMA_NUM_PREDICT == 512
-    assert "Cloud: AWS" in captured["payload"]["prompt"]
-    assert "DevOps: Docker" in captured["payload"]["prompt"]
+    assert captured["payload"]["options"]["num_predict"] == 1024
+    assert DEFAULT_OLLAMA_NUM_PREDICT == 1024
+    assert "does NOT show (2): AWS, Docker" in captured["payload"]["prompt"]
+    assert "SHOWS (job requirements already met): Python, FastAPI" in captured["payload"]["prompt"]
     assert "Backend developer experienced in Python" in captured["payload"]["prompt"]
     assert result.recommendations == [
         "Highlight your FastAPI API development metrics in your top summary.",
         "Quantify your PostgreSQL schema design and query optimization impact.",
-        "Address missing cloud skills like AWS and Docker by documenting deployment experience if applicable.",
     ]
+    # "documenting deployment experience" for AWS/Docker implies experience the resume does not show,
+    # and "end-to-end backend ownership matching the job description" names no requirement or resume
+    # evidence, so it is generic advice. Neither is replaced with made-up text.
+    assert "2 of 3" in result.message
+    assert "implied experience with a missing skill" in result.message
+    assert "not tied to a job requirement or resume evidence" in result.message
 
 
 def test_generate_recommendations_rejects_incomplete_trailing_fragment_only(monkeypatch):

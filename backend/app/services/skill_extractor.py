@@ -133,6 +133,33 @@ SKILL_CATALOG: dict[str, dict[str, tuple[str, ...]]] = {
         "Load Balancing": ("load balancing", "load balancer"),
         "Wireshark": ("wireshark",),
     },
+    # Design tools and practices. Aliases are multi-word or tool names on purpose: single generic
+    # words such as "research", "sketch" or "UI" would match ordinary resume prose.
+    "Design & UX": {
+        "Figma": ("figma",),
+        "Adobe XD": ("adobe xd",),
+        "Adobe Photoshop": ("adobe photoshop", "photoshop"),
+        "Adobe Illustrator": ("adobe illustrator",),
+        "Framer": ("framer",),
+        "InVision": ("invision",),
+        "Miro": ("miro",),
+        "Product Design": ("product design", "product designer", "product designers"),
+        "UX Design": ("ux design", "user experience design", "ux designer", "ui/ux", "ux/ui"),
+        "UI Design": ("ui design", "user interface design", "visual design", "ui designer"),
+        "UX Research": ("ux research", "user research", "design research", "user interviews"),
+        "Usability Testing": ("usability testing", "usability tests", "usability test", "user testing"),
+        "Prototyping": ("prototyping", "prototypes", "prototype"),
+        "Wireframing": ("wireframing", "wireframes", "wireframe"),
+        "Design Systems": ("design systems", "design system"),
+        "Interaction Design": ("interaction design",),
+        "Information Architecture": ("information architecture",),
+        "Journey Mapping": ("journey mapping", "journey maps", "journey map", "user journeys", "customer journeys"),
+        "User Flows": ("user flows", "user flow"),
+        "Accessibility": ("accessibility", "wcag", "a11y"),
+        "Design Thinking": ("design thinking",),
+        "A/B Testing": ("a/b testing", "a/b tests", "a/b test"),
+        "Personas": ("user personas", "personas"),
+    },
 }
 
 # Short/ambiguous tokens require stricter hyphen/slash guards to avoid false positives

@@ -27,7 +27,8 @@ def test_detects_skills_across_all_supported_categories():
         "Databases: PostgreSQL, Redis, MongoDB\n"
         "Cloud: AWS, Google Cloud, Azure\n"
         "DevOps: Docker, Kubernetes, CI/CD, GitHub Actions\n"
-        "Networking: TCP/IP, HTTP/HTTPS, TLS/SSL, OAuth 2.0, CORS"
+        "Networking: TCP/IP, HTTP/HTTPS, TLS/SSL, OAuth 2.0, CORS\n"
+        "Design: Figma, design systems, usability testing"
     )
 
     result = extract_skills(resume_text)
@@ -40,7 +41,8 @@ def test_detects_skills_across_all_supported_categories():
     assert result.skills["Cloud"] == ["AWS", "Google Cloud", "Azure"]
     assert result.skills["DevOps"] == ["Docker", "Kubernetes", "CI/CD", "GitHub Actions"]
     assert result.skills["Networking"] == ["TCP/IP", "HTTP/HTTPS", "TLS/SSL", "OAuth 2.0", "CORS"]
-    assert result.skill_count == 29
+    assert result.skills["Design & UX"] == ["Figma", "Design Systems", "Usability Testing"]
+    assert result.skill_count == 32
 
 
 def test_normalizes_aliases_and_ignores_case():

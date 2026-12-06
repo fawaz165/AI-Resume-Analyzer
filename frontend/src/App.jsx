@@ -1,8 +1,16 @@
-import { useEffect, useState } from 'react'
-import { Activity, ArrowRight, BarChart3, BriefcaseBusiness, Check, ChevronDown, CircleHelp, FileSearch, History, Lightbulb, Menu, Sparkles, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Activity, ArrowRight, BarChart3, ChevronDown, CircleHelp, FileSearch, History, LoaderCircle, Menu, Sparkles, X } from 'lucide-react'
 import Dashboard from './pages/Dashboard.jsx'
 import { checkHealth } from './services/api.js'
 import './App.css'
+
+// Secondary pages (and their Recharts code) load only when opened.
+const HistoryPage = lazy(() => import('./pages/HistoryPage.jsx'))
+const CareerInsights = lazy(() => import('./pages/CareerInsights.jsx'))
+
+function PageLoading() {
+  return <div className="dashboard-content"><div className="history-state-card"><LoaderCircle size={24} className="spinner history-state-icon" /><strong>Loading…</strong></div></div>
+}
 
 const navigation = [
   { label: 'Resume Analysis', icon: FileSearch },
@@ -37,7 +45,7 @@ export default function App() {
         <div className="brand"><div className="brand-mark"><Sparkles size={19} /></div><div><div className="brand-name">Resume<span>AI</span></div><div className="brand-caption">CAREER INTELLIGENCE</div></div><button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}><X size={18} /></button></div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list" aria-label="Main navigation">
-          {navigation.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${active === label ? 'nav-item-active' : ''}`} onClick={() => { setActive(label); setMenuOpen(false) }}><Icon size={18} strokeWidth={1.8} /><span>{label}</span>{label !== 'Resume Analysis' && <span className="soon-dot" title="Coming soon" />}</button>)}
+          {navigation.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${active === label ? 'nav-item-active' : ''}`} onClick={() => { setActive(label); setMenuOpen(false) }}><Icon size={18} strokeWidth={1.8} /><span>{label}</span></button>)}
         </nav>
         <div className="sidebar-spacer" />
         <div className="connection-card">
@@ -50,7 +58,7 @@ export default function App() {
       {menuOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
       <main className="main-area">
         <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>{active}</strong></div><div className="topbar-right"><span className="topbar-status"><span className={`status-dot status-${backend.state}`} />{backend.state === 'connected' ? 'System operational' : backend.state === 'checking' ? 'Connecting' : 'API offline'}</span><button className="help-button" aria-label="Help"><CircleHelp size={18} /></button></div></header>
-        {active === 'Resume Analysis' ? <Dashboard /> : <section className="placeholder-page"><div className="placeholder-icon">{active === 'Analysis History' ? <History /> : <Lightbulb />}</div><span className="eyebrow">COMING SOON</span><h1>{active}</h1><p>This space is being prepared for your career journey. Resume analysis is ready to use today.</p><button className="primary-button" onClick={() => setActive('Resume Analysis')}>Go to resume analysis <ArrowRight size={16} /></button></section>}
+        <Suspense fallback={<PageLoading />}>{active === 'Analysis History' ? <HistoryPage onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : active === 'Career Insights' ? <CareerInsights onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : <Dashboard />}</Suspense>
       </main>
     </div>
   )

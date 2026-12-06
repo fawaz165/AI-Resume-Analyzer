@@ -8,6 +8,8 @@ import {
   buildDashboardSummary,
   buildImprovementAreas,
   buildResumeStrengths,
+  flattenSkillSummary,
+  formatAnalysisTimestamp,
 } from '../src/utils/analysisSummary.js'
 
 test('buildDashboardSummary handles partial match response cleanly', () => {
@@ -57,7 +59,10 @@ test('buildDashboardSummary handles partial match response cleanly', () => {
 
   const insights = buildCareerInsights(summary)
   assert.equal(insights.length >= 3, true)
-  assert.match(insights[0], /74\.7%/)
+  // Card 04 no longer repeats the overall-score formula that Card 01 already shows.
+  assert.equal(insights.some((item) => /74\.7%/.test(item.text)), false)
+  assert.equal(insights[0].kind, 'gap')
+  assert.match(insights[0].text, /DevOps: Docker/)
 
   assert.deepEqual(buildAlignmentPieData(summary), [
     { name: 'Matched', value: 2, color: '#47b086' },
@@ -162,4 +167,26 @@ test('completely empty result produces empty chart data and insights without err
     additionalSkills: [],
   })
   assert.deepEqual(buildImprovementAreas(summary), [])
+})
+
+test('flattenSkillSummary previews grouped skills and counts remaining items', () => {
+  const result = flattenSkillSummary(
+    {
+      'Programming Languages': ['Python', 'TypeScript'],
+      Databases: ['PostgreSQL', 'Redis'],
+      DevOps: ['Docker', 'Kubernetes'],
+    },
+    4
+  )
+
+  assert.equal(result.total, 6)
+  assert.deepEqual(result.preview, ['Python', 'TypeScript', 'PostgreSQL', 'Redis'])
+  assert.equal(result.remaining, 2)
+})
+
+test('formatAnalysisTimestamp formats ISO dates and handles invalid inputs', () => {
+  assert.equal(formatAnalysisTimestamp(null), 'Unknown date')
+  assert.equal(formatAnalysisTimestamp('not-a-date'), 'Unknown date')
+  const formatted = formatAnalysisTimestamp('2026-12-05T14:00:00Z')
+  assert.match(formatted, /2026/)
 })

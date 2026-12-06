@@ -1,0 +1,184 @@
+"""Environment-driven deployment settings: CORS, history toggle, input limits, LLM output hygiene."""
+import importlib
+from io import BytesIO
+import json
+
+import numpy as np
+import pymupdf as fitz
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config
+import app.services.job_matcher as job_matcher
+from app.services.recommendation_service import _clean_llm_output, generate_recommendations
+
+
+class _FakeEmbeddingModel:
+    def __init__(self, model_name: str = "all-MiniLM-L6-v2", **_kwargs) -> None:
+        self.model_name = model_name
+
+    def encode(self, chunks):
+        return np.vstack([np.array([float("python" in c.lower()), 1.0]) for c in chunks])
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: dict) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+def _make_pdf(text: str) -> bytes:
+    document = fitz.open()
+    document.new_page().insert_text((72, 72), text)
+    output = BytesIO()
+    document.save(output)
+    document.close()
+    return output.getvalue()
+
+
+@pytest.fixture
+def fresh_client(monkeypatch):
+    """Build a new app instance so module-level middleware picks up the patched environment."""
+    monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
+    monkeypatch.setattr(
+        "app.services.recommendation_service.urllib.request.urlopen",
+        lambda req, timeout=150.0: _FakeHttpResponse(
+            {"response": "- Quantify the impact of your Python backend services with concrete metrics."}
+        ),
+    )
+
+    def _build():
+        import app.main as main_module
+
+        return TestClient(importlib.reload(main_module).app)
+
+    yield _build
+    import app.main as main_module
+
+    importlib.reload(main_module)
+
+
+def test_cors_origins_default_to_local_dev(monkeypatch):
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("FRONTEND_ORIGIN", raising=False)
+    assert config.get_cors_origins() == ["http://127.0.0.1:5173", "http://localhost:5173"]
+
+
+def test_cors_origins_parse_comma_separated_list_and_strip_trailing_slash(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", " https://a.example.com/ ,https://b.example.com,https://a.example.com")
+    monkeypatch.setenv("FRONTEND_ORIGIN", "https://ignored.example.com")
+    assert config.get_cors_origins() == ["https://a.example.com", "https://b.example.com"]
+
+
+def test_frontend_origin_still_supported(monkeypatch):
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("FRONTEND_ORIGIN", "https://web.example.com")
+    assert config.get_cors_origins() == ["https://web.example.com"]
+
+
+def test_configured_cors_allows_only_configured_origin(monkeypatch, fresh_client):
+    monkeypatch.setenv("CORS_ORIGINS", "https://resumeai-web.example.com")
+    client = fresh_client()
+    preflight = {"Access-Control-Request-Method": "POST"}
+
+    allowed = client.options("/api/resumes/parse", headers={"Origin": "https://resumeai-web.example.com", **preflight})
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "https://resumeai-web.example.com"
+    assert "access-control-allow-credentials" not in allowed.headers
+
+    for origin in ("https://evil.example.org", "http://localhost:5173"):
+        denied = client.options("/api/resumes/parse", headers={"Origin": origin, **preflight})
+        assert "access-control-allow-origin" not in denied.headers
+
+
+@pytest.mark.parametrize("value,expected", [(None, True), ("true", True), ("1", True), ("false", False), ("0", False), ("OFF", False)])
+def test_history_enabled_flag(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("HISTORY_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("HISTORY_ENABLED", value)
+    assert config.history_enabled() is expected
+
+
+def test_history_disabled_blocks_endpoints_and_skips_persistence(monkeypatch, fresh_client, isolated_test_database):
+    monkeypatch.setenv("HISTORY_ENABLED", "false")
+    client = fresh_client()
+
+    for method, path in (("get", "/api/history"), ("get", "/api/history/abc"), ("delete", "/api/history/abc")):
+        response = getattr(client, method)(path)
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Analysis history is disabled on this server."
+
+    response = client.post(
+        "/api/resumes/parse",
+        files={"file": ("resume.pdf", _make_pdf("Python FastAPI developer"), "application/pdf")},
+        data={"job_description": "Need Python and Docker."},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["analysis_id"] is None
+    assert body["match_score"] == 50.0
+    assert not isolated_test_database.exists()
+
+
+def test_job_description_length_limit(monkeypatch, fresh_client):
+    monkeypatch.setenv("MAX_JOB_DESCRIPTION_CHARS", "50")
+    client = fresh_client()
+    pdf = _make_pdf("Python developer")
+
+    too_long = client.post(
+        "/api/resumes/parse",
+        files={"file": ("resume.pdf", pdf, "application/pdf")},
+        data={"job_description": "x" * 51},
+    )
+    assert too_long.status_code == 422
+    assert "50-character limit" in too_long.json()["detail"]
+
+    ok = client.post(
+        "/api/resumes/parse",
+        files={"file": ("resume.pdf", pdf, "application/pdf")},
+        data={"job_description": "Python " * 7},
+    )
+    assert ok.status_code == 200
+
+
+def test_max_job_description_chars_falls_back_on_bad_values(monkeypatch):
+    for bad in ("abc", "0", "-5"):
+        monkeypatch.setenv("MAX_JOB_DESCRIPTION_CHARS", bad)
+        assert config.max_job_description_chars() == config.DEFAULT_MAX_JOB_DESCRIPTION_CHARS
+
+
+def test_clean_llm_output_drops_lines_copied_from_resume_or_job_description():
+    resume = "Projects: Resume analyzer using PyMuPDF and sentence transformers."
+    job = "Requirements: Python and Docker. Familiarity with React is a plus."
+    raw = (
+        "- Resume analyzer using PyMuPDF and sentence transformers.\n"
+        "- Familiarity with React is a plus.\n"
+        "- Add a short React project to show you can meet the frontend expectations.\n"
+    )
+    assert _clean_llm_output(raw, source_texts=(resume, job)) == [
+        "Add a short React project to show you can meet the frontend expectations."
+    ]
+
+
+def test_generate_recommendations_reports_incomplete_when_model_only_echoes_input(monkeypatch):
+    resume = "Built dashboards with React and TypeScript for internal teams."
+    job = "Familiarity with Kubernetes and AWS deployments is a strong plus."
+    monkeypatch.setattr(
+        "app.services.recommendation_service.urllib.request.urlopen",
+        lambda req, timeout=150.0: _FakeHttpResponse(
+            {"response": "- Built dashboards with React and TypeScript for internal teams.\n- Familiarity with Kubernetes and AWS deployments is a strong plus."}
+        ),
+    )
+    result = generate_recommendations(resume_text=resume, job_description=job)
+    assert result.available is False
+    assert result.status == "incomplete"
+    assert result.recommendations == []

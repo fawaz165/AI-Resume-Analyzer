@@ -6,7 +6,10 @@ import threading
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.config import get_cors_origins, history_enabled
+from app.database import HistoryDatabaseError, init_db
 from app.routes.health import router as health_router
+from app.routes.history import router as history_router
 from app.routes.resumes import router as resumes_router
 from app.services.job_matcher import preload_embedding_model
 
@@ -20,6 +23,14 @@ logging.getLogger("resumeai.timing").setLevel(logging.INFO)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if history_enabled():
+        try:
+            init_db()
+        except HistoryDatabaseError as exc:
+            logging.getLogger("resumeai.database").warning("History database startup init failed: %s", exc)
+    else:
+        logging.getLogger("resumeai.database").info("Analysis history is disabled (HISTORY_ENABLED=false).")
+
     # Warm up the local embedding model in the background so /api/health stays instant
     # and the first resume analysis does not pay a cold-load penalty.
     if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("DISABLE_MODEL_PRELOAD") != "1":
@@ -34,15 +45,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-frontend_origin = os.getenv("FRONTEND_ORIGIN", "http://127.0.0.1:5173")
-allowed_origins = list(dict.fromkeys([frontend_origin, "http://127.0.0.1:5173", "http://localhost:5173"]))
+# Origins come from CORS_ORIGINS / FRONTEND_ORIGIN (comma-separated); see app/config.py.
+# The API uses no cookies or auth headers, so credentials are not allowed cross-origin.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_origins=get_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type"],
 )
 
 app.include_router(health_router)
 app.include_router(resumes_router)
+app.include_router(history_router)
