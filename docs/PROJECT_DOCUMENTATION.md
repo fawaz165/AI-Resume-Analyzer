@@ -15,14 +15,14 @@ flowchart LR
     User["User Browser"] -->|"Static Assets"| UI["React 18 + Vite 6 SPA"]
     UI -->|"GET /api/health"| HealthRoute["Health Router"]
     UI -->|"POST /api/resumes/parse"| ParseRoute["Resumes Router"]
-    UI -->|"GET / DELETE /api/history & /insights"| HistoryRoute["History Router"]
+    UI -->|"GET and DELETE /api/history and /insights"| HistoryRoute["History Router"]
 
     ParseRoute --> Parser["resume_parser.py (PyMuPDF In-Memory)"]
-    ParseRoute --> Cache["In-Flight Dedupe & 10-Min Memory Cache"]
+    ParseRoute --> Cache["In-Flight Dedupe and 10-Min Memory Cache"]
     ParseRoute --> Skills["skill_extractor.py (139 Skills / 8 Categories)"]
     ParseRoute --> Matcher["job_matcher.py (Exact + Requirements + MiniLM)"]
     ParseRoute --> LLM["recommendation_service.py (Ollama Client)"]
-    LLM -->|"Redacts Contact & URLs"| Privacy["privacy.py"]
+    LLM -->|"Redacts Contact and URLs"| Privacy["privacy.py"]
     LLM <-->|"POST /api/generate (Local / Private)"| Ollama["Ollama (deepseek-r1:1.5b)"]
     Matcher --> Embeddings["all-MiniLM-L6-v2 (Local Cache)"]
 
@@ -38,23 +38,23 @@ sequenceDiagram
     participant B as Browser UI
     participant R as FastAPI Parse Route
     participant P as PyMuPDF Parser
-    participant M as Matcher & Requirements
-    participant O as Recommendation Service & Ollama
+    participant M as Matcher and Requirements
+    participant O as Recommendation Service and Ollama
     participant D as SQLite History DB
 
-    B->>R: Multipart PDF <=5 MB + optional JD <=10,000 chars
-    R->>P: Extract & normalize text, strip icon glyphs, close PDF
+    B->>R: Multipart PDF up to 5 MB and optional JD up to 10,000 chars
+    R->>P: Extract and normalize text, strip icon glyphs, close PDF
     P-->>R: extracted_text, total_pages, character_count, warnings
-    R->>R: Check _analysis_cache & _inflight_analyses via SHA-256 key
-    R->>M: extract_skills + evaluate_requirements + MiniLM cosine similarity
+    R->>R: Check _analysis_cache and _inflight_analyses via SHA-256 key
+    R->>M: extract_skills, evaluate_requirements, MiniLM cosine similarity
     M-->>R: match_score, semantic_score, overall_score, related_skills, requirements
     R->>R: Skip LLM if request.is_disconnected is true
-    R->>O: Pass excerpt; redact emails/phones/URLs & mask candidate name
-    O-->>O: Up to 3 attempts (num_ctx=4096, num_predict=1024, think=true, _ollama_lock)
-    O-->>R: Up to 3 validated recommendations (or partial/incomplete status)
-    Note over R,D: PDF bytes, extracted_text, job_description & requirements excluded
-    R->>D: save_analysis_record if HISTORY_ENABLED=true
-    D-->>R: analysis_id UUID4 + created_at UTC ISO-8601
+    R->>O: Pass excerpt, redact contact info, and mask candidate name
+    O-->>O: Up to 3 attempts with num_ctx 4096, num_predict 1024, think true, _ollama_lock
+    O-->>R: Up to 3 validated recommendations or partial or incomplete status
+    Note over R,D: PDF bytes, extracted_text, job_description, and requirements excluded
+    R->>D: save_analysis_record when HISTORY_ENABLED is true
+    D-->>R: analysis_id UUID4 and created_at UTC ISO-8601
     R-->>B: JSON ResumeParseResponse
 ```
 
@@ -95,15 +95,15 @@ sequenceDiagram
 ## 3. AI Models & Matching Methodology
 
 1. **Exact Skill Match & Coverage:**
-   $$\text{match\_score} = \frac{\text{Matched unique recognized job skills}}{\text{Total unique recognized job skills}} \times 100$$
-   Returns `null` when zero catalog skills are detected in the job description; scores derived from fewer than `3` job skills are flagged as low-confidence.
+   - Formula: `match_score = matched unique recognized job skills / total unique recognized job skills × 100`
+   - Returns `null` when zero catalog skills are detected in the job description; scores derived from fewer than `3` job skills are flagged as low-confidence.
 2. **Semantic Similarity (`sentence-transformers/all-MiniLM-L6-v2`):**
    Texts exceeding `160` words are split with a `30`-word overlap. Chunk embeddings are L2-normalized and mean-pooled per document; cosine similarity is clamped to `[0.0, 1.0]` and scaled to `0–100` (rounded to 1 decimal place).
 3. **Weighted Overall Score:**
-   $$\text{overall\_score} = 0.4 \times \text{match\_score} + 0.6 \times \text{semantic\_score}$$
-   Returns `null` if either `match_score` or `semantic_score` is unavailable.
+   - Formula: `overall_score = 0.4 × match_score + 0.6 × semantic_score`
+   - Returns `null` if either `match_score` or `semantic_score` is unavailable.
 4. **Constrained Local LLM Recommendations (`deepseek-r1:1.5b`):**
-   Prompted with matched skills, prioritized unmet requirements, and contact-redacted excerpts (`num_ctx=4096`, `num_predict=1024`, `think=True`, `keep_alive="30m"`). Output filtering enforces `1–2` sentences (`<=40` words per item, max `3` items) and discards unclosed `<think>` blocks, third-person references, guessed candidate names, invented metrics, copied lines, and duplicate points without inventing replacement text.
+   Prompted with matched skills, prioritized unmet requirements, and contact-redacted excerpts (`num_ctx=4096`, `num_predict=1024`, `think=True`, `keep_alive="30m"`). Output filtering enforces `1–2` sentences (`up to 40` words per item, max `3` items) and discards unclosed `<think>` blocks, third-person references, guessed candidate names, invented metrics, copied lines, and duplicate points without inventing replacement text.
 
 ---
 
