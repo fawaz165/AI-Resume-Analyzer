@@ -10,18 +10,18 @@ A privacy-focused, full-stack resume analysis and job-matching web application. 
 
 ### 1. Resume Upload & Job Description
 ![ResumeAI resume upload and job description screen](docs/Images/01-resume-analysis.png)
-*Upload a PDF resume (processed in memory) alongside a target job description.*
+*Upload a PDF resume and provide a target job description for analysis.*
 
 ### 2. Analysis Results, Recommendations & Skill Gaps
 ![ResumeAI overall score, semantic similarity, AI recommendations, and skill gaps](docs/Images/02-analysis-results.png)
-*Overall score, `all-MiniLM-L6-v2` semantic similarity, Ollama recommendations, skill charts, and requirement coverage.*
+*View the overall match score, semantic similarity, AI recommendations, skill charts, and job requirement coverage.*
 
 ### 3. Saved History & Career Insights
 
 | Analysis History | Career Insights |
 | :---: | :---: |
 | ![ResumeAI saved analysis history screen](docs/Images/03-analysis-history.png) | ![ResumeAI career insights score trends and skill insights screen](docs/Images/04-career-insights.png) |
-| *Review, reopen, or delete privacy-safe saved analysis records.* | *Track score trends, category coverage, and recurring skill gaps.* |
+| *Review, reopen, and delete saved analysis records.* | *Track score trends, skill category coverage, and recurring skill gaps.* |
 
 ---
 
