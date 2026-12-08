@@ -19,7 +19,7 @@
 ### Manual Startup & Runtime Controls
 
 - **Manual Launch Only:** The laptop services start **only** when the developer double-clicks [start_resumeai.bat](start_resumeai.bat), which invokes [resumeai_autostart.ps1](resumeai_autostart.ps1). Nothing starts automatically at Windows boot or logon.
-- **Startup Sequence:** Verifies or starts Ollama, launches FastAPI (`127.0.0.1:8000`), starts the Vite frontend (`127.0.0.1:5173`), starts `ngrok http 8000` with the persistent domain `negation-cotton-drew.ngrok-free.dev`, waits for health checks, and opens both `http://127.0.0.1:5173/` and `https://ai-resume-analyzer-puce-omega-38.vercel.app/`.
+- **Startup Sequence:** Verifies or starts Ollama, launches FastAPI (`127.0.0.1:8000`), starts the Vite frontend (`127.0.0.1:5173`), starts `ngrok http --url=negation-cotton-drew.ngrok-free.dev 8000`, waits for health checks, and opens both `http://127.0.0.1:5173/` and `https://ai-resume-analyzer-puce-omega-38.vercel.app/`.
 - **Public Demo Environment Settings:** Sets `HISTORY_ENABLED=false` (SQLite writes disabled; `/api/history*` returns HTTP `403`), restricts `CORS_ORIGINS` to `https://ai-resume-analyzer-puce-omega-38.vercel.app`, `http://127.0.0.1:5173`, and `http://localhost:5173`, and configures Ollama with `OLLAMA_THINK=true`, `OLLAMA_NUM_PREDICT=1024`, `OLLAMA_MAX_ATTEMPTS=2`, and `OLLAMA_TIMEOUT_SECONDS=120`.
 - **Availability Requirement:** Public analysis requests depend on the developer's laptop being powered on, awake, online, and running [start_resumeai.bat](start_resumeai.bat). When the laptop is offline or shut down, the Vercel UI remains reachable, while live backend analysis endpoints are unavailable.
 
@@ -73,7 +73,8 @@ Full reference is in [backend/.env.example](backend/.env.example) and [render.ya
 - **Backend Build:**
   `pip install --upgrade pip && pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt && pip install -r requirements-lock.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
 - **Backend Start:**
-  `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
+  `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers`
+  *(Omit `--forwarded-allow-ips='*'` unless Uvicorn is reachable only through a trusted reverse proxy whose IPs are not static/known. The prepared [render.yaml](render.yaml) sets `--forwarded-allow-ips='*'` because Render proxy IPs are not specified in this repository; if your reverse proxy uses fixed IPs/CIDRs, pass `--forwarded-allow-ips='<TRUSTED_PROXY_CIDR>'` instead.)*
 - **Backend Health Check:** `/api/health`
 - **Frontend Build:** `npm ci && npm test && npm run build` (Publish directory: `dist`)
 
@@ -95,6 +96,7 @@ Resolve these before opening any deployment as a production multi-user service:
 2. **No Rate Limiting:** `POST /api/resumes/parse` runs CPU-heavy embeddings and serialized Ollama calls; add reverse-proxy or app-level rate limiting to prevent resource exhaustion.
 3. **Keep Ollama Private:** Ollama has no built-in authentication—bind it locally (`127.0.0.1:11434`) or host it only on a private network (`deploy/ollama/`) and never expose port `11434` publicly.
 4. **No Native OCR on Standard Python Runtime:** Tesseract (`TESSDATA_PREFIX`) is not included in standard Render Python runtimes; scanned PDFs without selectable text return HTTP `422`.
-5. **Data Retention, Encryption & Container Tags:** Backend Python packages are pinned in [requirements-torch-cpu.txt](backend/requirements-torch-cpu.txt) and [requirements-lock.txt](backend/requirements-lock.txt), whereas [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) still uses `ollama/ollama:latest` and should be pinned before production. Local SQLite (`resumeai.db`) also lacks automatic retention expiry or application-level encryption at rest.
+5. **Data Retention, Encryption & Container Tags:** Backend Python packages are pinned for Python `3.11` in [requirements-torch-cpu.txt](backend/requirements-torch-cpu.txt) and [requirements-lock.txt](backend/requirements-lock.txt), whereas [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) still uses `ollama/ollama:latest` and should be pinned before production. Local SQLite (`resumeai.db`) also lacks automatic retention expiry or application-level encryption at rest.
+6. **Trusted Proxy Headers:** `render.yaml` configures `uvicorn ... --proxy-headers --forwarded-allow-ips='*'`. Trusting forwarded headers from `*` is safe only when the backend cannot be reached except via a trusted reverse proxy; outside that setup, omit `--forwarded-allow-ips='*'` (keeping Uvicorn's `127.0.0.1` default) or restrict `--forwarded-allow-ips` to known trusted proxy IPs/CIDRs.
 
 For the full security audit, synthetic demo instructions, and mandatory vs. optional production fixes, see [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md).

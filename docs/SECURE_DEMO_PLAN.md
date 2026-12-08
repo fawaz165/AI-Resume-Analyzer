@@ -78,5 +78,5 @@ Run public or recorded demonstrations solely with **synthetic PDFs and generic j
 
 ### 5.2 Optional Improvements
 - **Structured Logging Guardrails:** Enforce a logging filter ensuring request bodies, filenames, `extracted_text`, and `job_description` never enter logs.
-- **Proxy Header Restriction:** Replace `--forwarded-allow-ips='*'` with trusted proxy CIDR ranges.
+- **Proxy Header Restriction:** [render.yaml](../render.yaml) uses `--forwarded-allow-ips='*'` because Render proxy IPs are not specified in this repository. Only use `'*'` when the backend is reachable exclusively through a trusted reverse proxy; otherwise restrict `--forwarded-allow-ips` to known trusted proxy CIDRs or omit it so Uvicorn keeps its `127.0.0.1` default.
 - **Database Encryption at Rest:** Use encrypted-at-rest volumes or SQLCipher if compliance requires application-layer encryption.

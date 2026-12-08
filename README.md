@@ -47,7 +47,7 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 | Layer | Technologies |
 | :--- | :--- |
 | **Frontend** | React 18, Vite 6, Axios, Recharts, Lucide React, CSS3 |
-| **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic, PyMuPDF (`fitz`), `sqlite3` |
+| **Backend** | Python 3.11 (`3.11.9` in CI/Render; `3.11.4` tested locally), FastAPI, Uvicorn, Pydantic, PyMuPDF (`fitz`), `sqlite3` |
 | **AI & ML** | `sentence-transformers` (`all-MiniLM-L6-v2`), `scikit-learn`, local Ollama (`deepseek-r1:1.5b`) |
 | **Live Demo Hosting** | Vercel static frontend, Windows local FastAPI + Ollama, `ngrok` static domain (`negation-cotton-drew.ngrok-free.dev`) |
 | **Testing & Tooling** | `pytest`, `httpx2`, `node --test`, GitHub Actions CI, manual Windows launcher (`start_resumeai.bat`) |
@@ -107,7 +107,7 @@ Automatic Windows logon startup is **disabled** (`0` scheduled tasks or Startup 
 3. You can shut down the laptop normally when finished; nothing auto-launches on next boot.
 
 ### First-Time Local CLI Installation
-Prerequisites: **Python 3.10+** (`3.11.4` tested), **Node.js 22+**, **[Ollama](https://ollama.com/)**, and **[ngrok](https://ngrok.com/)** (authtoken configured via `ngrok config add-authtoken <TOKEN>`).
+Prerequisites: **Python 3.11** (`3.11.4` tested locally; `3.11.9` pinned in CI/Render and backend lockfiles), **Node.js 22+**, **[Ollama](https://ollama.com/)**, and **[ngrok](https://ngrok.com/)** (authtoken configured via `ngrok config add-authtoken <TOKEN>`).
 
 ```powershell
 # Backend (from repository root)
@@ -144,7 +144,7 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 ## Privacy & Security Considerations
 
 - **Transient Upload Handling vs. Persistent Storage:** Uploaded PDFs are read by `PyMuPDF` from memory streams and never saved to persistent application storage or SQLite. Because FastAPI/Starlette uses `SpooledTemporaryFile` (`1 MB` threshold), uploads between `1 MB` and `5 MB` may briefly spool to an OS temp file during request parsing before being closed and deleted.
-- **History & SQLite:** `analysis_history` never stores uploaded PDF bytes, extracted resume text, full JDs, or quoted JD lines—only filenames, timestamps, counts, scores, skill maps, and recommendations. Because filenames and recommendations may contain personal identifiers, `HISTORY_ENABLED=false` is enforced in both `start_resumeai.bat` and `render.yaml`.
+- **History & SQLite:** `analysis_history` never stores uploaded PDF bytes, extracted resume text, full JDs, or quoted JD lines—only filenames, timestamps, counts, scores, skill maps, and recommendations. Because filenames and recommendations may contain personal identifiers, `HISTORY_ENABLED=false` is configured in the Windows launchers (`resumeai_autostart.ps1` invoked by `start_resumeai.bat`, `start_project.bat`, and `start_public_demo.bat`) and in `render.yaml`.
 - **Pre-LLM Redaction:** Emails, phone numbers, URLs, profile links, and heuristic first-line candidate names are masked before text is sent to local Ollama.
 - **Public Demo Security Limits:** The `/api/history` and `/api/resumes/parse` endpoints have **no user authentication or API rate limiting**; see [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md) before any production rollout.
 
