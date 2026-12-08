@@ -107,3 +107,18 @@ test('dashboard renders the requirements panel and the score-scope note', () => 
   assert.match(dashboard, /not recognized \(not included in any score\)/)
   assert.match(dashboard, /\{scopeNote && <p className="coverage-warning scope-note">/)
 })
+
+test('requirements view reconciles checked requirement totals and preserves unspecified priority', () => {
+  const view = buildRequirementsView({
+    ...fixture.htmlCssResume,
+    items: [
+      ...fixture.htmlCssResume.items,
+      { label: 'Docker', kind: 'skill', category: 'DevOps', priority: 'unspecified', status: 'missing' },
+    ],
+  })
+  assert.equal(view.totals.total, 15)
+  assert.equal(view.mandatory.counts.total + view.niceToHave.counts.total + view.unspecified.counts.total, view.totals.total)
+  assert.equal(view.totals.met + view.totals.missing + view.totals.unverified, view.totals.total)
+  assert.equal(view.unspecified.items.map((i) => i.label).join(','), 'Docker')
+  assert.match(view.totalLabel, /^15 requirements checked \(/)
+})

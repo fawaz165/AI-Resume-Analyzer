@@ -278,13 +278,18 @@ function countStatuses(items) {
  */
 export function buildRequirementsView(requirements) {
   const rawItems = Array.isArray(requirements?.items) ? requirements.items : []
+  const normalizePriority = (value) => {
+    if (value === 'nice_to_have') return 'nice_to_have'
+    if (value === 'unspecified') return 'unspecified'
+    return 'mandatory'
+  }
   const items = rawItems
     .filter((item) => item && typeof item.label === 'string' && item.label.trim())
     .map((item) => ({
       label: item.label,
       kind: item.kind,
       kindLabel: REQUIREMENT_KIND_LABELS[item.kind] || 'Requirement',
-      priority: item.priority === 'nice_to_have' ? 'nice_to_have' : 'mandatory',
+      priority: normalizePriority(item.priority),
       status: REQUIREMENT_STATUS_LABELS[item.status] ? item.status : 'missing',
       statusLabel: REQUIREMENT_STATUS_LABELS[item.status] || 'Missing',
       evidence: Array.isArray(item.evidence) ? item.evidence.filter(Boolean) : [],
@@ -292,6 +297,8 @@ export function buildRequirementsView(requirements) {
     }))
   const mandatory = items.filter((item) => item.priority === 'mandatory')
   const niceToHave = items.filter((item) => item.priority === 'nice_to_have')
+  const unspecified = items.filter((item) => item.priority === 'unspecified')
+  const totals = countStatuses(items)
   const unrecognizedLines = Array.isArray(requirements?.unrecognized_lines)
     ? requirements.unrecognized_lines.filter((line) => typeof line === 'string' && line.trim())
     : []
@@ -310,6 +317,9 @@ export function buildRequirementsView(requirements) {
     isComprehensive: assessment === 'comprehensive',
     mandatory: { items: mandatory, counts: countStatuses(mandatory) },
     niceToHave: { items: niceToHave, counts: countStatuses(niceToHave) },
+    unspecified: { items: unspecified, counts: countStatuses(unspecified) },
+    totals,
+    totalLabel: `${totals.total} ${totals.total === 1 ? 'requirement' : 'requirements'} checked (${totals.met} met · ${totals.missing} missing${totals.unverified ? ` · ${totals.unverified} can't verify` : ''})`,
     unrecognizedLines,
     lineCount,
     recognizedLineCount,

@@ -329,3 +329,107 @@ def test_parse_endpoint_returns_requirements_and_history_does_not_store_jd_lines
     raw_db = isolated_test_database.read_bytes()
     assert b"Turn complex workflows" not in raw_db
     assert b"portfolio of shipped digital products" not in raw_db
+
+
+# --------------------------------------------------------------------------- heading variants, intern JD & counts
+
+
+@pytest.mark.parametrize(
+    "heading, expected_priority",
+    [
+        ("Required Skills", "mandatory"),
+        ("Must-have Skills", "mandatory"),
+        ("Essential Skills", "mandatory"),
+        ("### Essential Skills:", "mandatory"),
+        ("Preferred Skills", "nice_to_have"),
+        ("**Preferred Skills:**", "nice_to_have"),
+        ("Nice-to-have Skills", "nice_to_have"),
+        ("Optional Skills", "nice_to_have"),
+        ("Bonus Skills", "nice_to_have"),
+        ("Technical Skills (Preferred)", "nice_to_have"),
+    ],
+)
+def test_heading_variants_assign_correct_priority_and_exclude_headings_from_lines(heading, expected_priority):
+    jd = f"{heading}\n- Python\n- Docker\n- Participate in weekly engineering syncs"
+    result = evaluate_requirements(jd, "Python developer.", {"Programming Languages": ["Python"]})
+    items = _by_label(result)
+    assert items["Python"]["priority"] == expected_priority
+    assert items["Docker"]["priority"] == expected_priority
+    # Heading itself is never counted as a requirement line or unrecognized line.
+    assert result["line_count"] == 3
+    assert result["recognized_line_count"] == 2
+    assert result["unrecognized_lines"] == ["Participate in weekly engineering syncs"]
+
+
+def test_ambiguous_or_neutral_sections_do_not_default_to_must_have():
+    jd = (
+        "Technical Skills\n"
+        "- Python and SQL\n"
+        "- Currently exploring React\n"
+        "Working with Git daily."
+    )
+    result = evaluate_requirements(jd, "Python and Git developer.", {"Programming Languages": ["Python"], "DevOps": ["Git"]})
+    items = _by_label(result)
+    assert items["Python"]["priority"] == "unspecified"
+    assert items["SQL"]["priority"] == "unspecified"
+    assert items["React"]["priority"] == "unspecified"
+    assert items["Git"]["priority"] == "unspecified"
+    assert result["summary"]["mandatory"]["total"] == 0
+    assert result["summary"]["nice_to_have"]["total"] == 0
+    assert result["summary"]["unspecified"]["total"] == 4
+    assert result["summary"]["total"] == {"total": 4, "met": 2, "missing": 2, "unverified": 0}
+
+
+def test_software_engineering_intern_jd_separates_preferred_multiline_and_reconciles_counts(monkeypatch):
+    monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
+    intern_jd = (
+        "Software Engineering Intern\n"
+        "About the Role\n"
+        "Join our core platform team for a 12-week paid internship.\n\n"
+        "Required Skills\n"
+        "- Proficiency in Python, Java, and SQL\n"
+        "- Experience with Git and REST APIs\n"
+        "- Strong communication and problem-solving skills\n"
+        "- Currently pursuing a Bachelor's degree in Computer Science\n"
+        "- Eager to collaborate in code reviews cleanly\n\n"
+        "### Preferred Skills\n"
+        "- Familiarity with Docker and Kubernetes\n"
+        "- Experience with React or TypeScript\n"
+        "- Interest in automated CI/CD pipelines\n"
+        "- Curiosity about distributed systems internals\n"
+    )
+    intern_resume = (
+        "Samira Patel\n"
+        "B.S. Computer Science student\n"
+        "Built REST APIs in Python and SQL, tracked code with Git, and practiced problem-solving in team projects.\n"
+    )
+    resume_skills = extract_skills(intern_resume).skills
+    match_result = match_resume_to_job(resume_skills, intern_jd, intern_resume)
+    reqs = match_result.requirements
+    items = _by_label(reqs)
+
+    # Required Skills -> mandatory
+    for label in ("Python", "Java", "SQL", "Git", "REST API", "Communication", "Problem Solving", "Bachelor's degree", "Collaboration"):
+        assert items[label]["priority"] == "mandatory", label
+
+    # Preferred Skills (multiline bullet list) -> nice_to_have, never mandatory
+    for label in ("Docker", "Kubernetes", "React", "TypeScript", "CI/CD"):
+        assert items[label]["priority"] == "nice_to_have", label
+
+    # Sub-line / multi-item reconciliation: recognized lines + unrecognized lines == line_count
+    assert reqs["recognized_line_count"] + len(reqs["unrecognized_lines"]) == reqs["line_count"]
+    assert reqs["unrecognized_lines"] == ["Curiosity about distributed systems internals"]
+    assert reqs["line_count"] == 9
+    assert reqs["recognized_line_count"] == 8
+
+    # Summary totals across all priority buckets equal len(items) and status sums reconcile exactly.
+    s = reqs["summary"]
+    assert s["mandatory"]["total"] + s["nice_to_have"]["total"] + s["unspecified"]["total"] == s["total"]["total"] == len(reqs["items"])
+    assert s["total"]["met"] + s["total"]["missing"] + s["total"]["unverified"] == s["total"]["total"]
+    assert s["nice_to_have"]["total"] == 5
+    assert f"checked {len(reqs['items'])} requirements from 8 of 9 recognized lines" in reqs["assessment_message"]
+    assert "1 of 9 requirement lines were not recognized" in reqs["assessment_message"]
+    # Exact skill matching score ignores unrecognized lines ("Curiosity about distributed systems internals").
+    assert match_result.job_skill_count == 10  # Python, Java, SQL, Git, REST API, Docker, Kubernetes, React, TypeScript, CI/CD
+    assert match_result.matched_skill_count == 4  # Python, SQL, Git, REST API
+    assert match_result.match_score == 40.0

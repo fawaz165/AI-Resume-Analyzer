@@ -99,6 +99,44 @@ def test_configured_cors_allows_only_configured_origin(monkeypatch, fresh_client
         assert "access-control-allow-origin" not in denied.headers
 
 
+def test_public_demo_vercel_cors_and_startup_diagnostics(monkeypatch, fresh_client, caplog):
+    vercel_origin = "https://ai-resume-analyzer-puce-omega-38.vercel.app"
+    monkeypatch.setenv("CORS_ORIGINS", vercel_origin)
+    monkeypatch.setenv("HISTORY_ENABLED", "false")
+
+    with caplog.at_level("INFO", logger="resumeai.startup"):
+        with fresh_client() as client:
+            health = client.get("/api/health", headers={"Origin": vercel_origin})
+            assert health.status_code == 200
+            assert health.headers["access-control-allow-origin"] == vercel_origin
+            assert health.headers["access-control-allow-origin"] != "*"
+            assert "access-control-allow-credentials" not in health.headers
+
+            preflight = client.options(
+                "/api/resumes/parse",
+                headers={
+                    "Origin": vercel_origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Accept, Content-Type",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers["access-control-allow-origin"] == vercel_origin
+            assert preflight.headers["access-control-allow-origin"] != "*"
+            assert "access-control-allow-credentials" not in preflight.headers
+
+            disallowed = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+            assert disallowed.status_code == 200
+            assert "access-control-allow-origin" not in disallowed.headers
+
+            blocked_history = client.get("/api/history", headers={"Origin": vercel_origin})
+            assert blocked_history.status_code == 403
+            assert blocked_history.headers["access-control-allow-origin"] == vercel_origin
+
+    startup_messages = [rec.message for rec in caplog.records if rec.name == "resumeai.startup"]
+    assert any(vercel_origin in msg and "history=disabled" in msg for msg in startup_messages)
+
+
 @pytest.mark.parametrize("value,expected", [(None, True), ("true", True), ("1", True), ("false", False), ("0", False), ("OFF", False)])
 def test_history_enabled_flag(monkeypatch, value, expected):
     if value is None:

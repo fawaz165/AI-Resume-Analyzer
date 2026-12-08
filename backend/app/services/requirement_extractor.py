@@ -18,6 +18,8 @@ from app.services.skill_extractor import extract_skills
 
 MANDATORY = "mandatory"
 NICE_TO_HAVE = "nice_to_have"
+UNSPECIFIED = "unspecified"
+_PRIORITY_RANK = {UNSPECIFIED: 0, NICE_TO_HAVE: 1, MANDATORY: 2}
 
 MET = "met"
 MISSING = "missing"
@@ -106,36 +108,62 @@ _REQUIREMENT_CUE_RE = re.compile(
     r"looking for|you have|you(?:'|’)ll|you will)\b",
     re.IGNORECASE,
 )
+_MANDATORY_CUE_RE = re.compile(
+    r"\b(?:must|required|requires|mandatory|essential|minimum|need(?:s|ed)? to have|expected to have)\b",
+    re.IGNORECASE,
+)
 _NICE_CUE_RE = re.compile(
-    r"\b(?:is|are|would be|as) an? (?:big |huge |strong )?plus\b|\bnice[ -]to[ -]have\b|\bpreferred\b|\bbonus\b"
-    r"|\bideally\b|\bdesirable\b|\bnot required\b|\boptional\b|\bgood to have\b|\bplus if\b",
+    r"\b(?:is|are|would be|as) an? (?:big |huge |strong )?plus\b"
+    r"|\b(?:would be|is|are)\s+(?:helpful|advantageous)\b"
+    r"|\bnice[ -]to[ -]have\b|\bpreferred\b|\bpreferable\b|\bbonus\b"
+    r"|\bideally\b|\bdesirable\b|\bnot required\b|\boptional\b|\bgood[ -]to[ -]have\b|\bplus if\b",
+    re.IGNORECASE,
+)
+_NICE_QUALIFIER_RE = re.compile(
+    r"\b(?:nice[ -]to[ -]haves?|preferred|optional|bonus|good[ -]to[ -]have|desirable|pluses|extra credit)\b",
+    re.IGNORECASE,
+)
+_MANDATORY_QUALIFIER_RE = re.compile(
+    r"\b(?:required|must[ -]haves?|essential|mandatory|minimum)\b",
     re.IGNORECASE,
 )
 
 _HEADING_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("nice", re.compile(
-        r"nice[ -]to[ -]haves?|bonus(?: points)?|preferred(?: qualifications| skills)?|pluses|good to have|"
-        r"extra credit|desirable|would be (?:great|nice)|it(?:'|’)s a plus",
+        r"(?:additional\s+)?(?:nice[ -]to[ -]haves?|bonus|preferred|optional|good[ -]to[ -]have|desired)"
+        r"(?:\s+(?:technical|core|additional|extra))?"
+        r"(?:\s+(?:skills|qualifications|requirements|experience|background|points))?"
+        r"|pluses|extra credit|desirable|would be (?:great|nice)|it(?:'|’)s a plus",
         re.IGNORECASE,
     )),
     ("requirements", re.compile(
-        r"requirements?|qualifications?|what we(?:'|’)re looking for|what we are looking for|"
+        r"(?:required|must[ -]haves?|essential|mandatory|minimum|core)"
+        r"(?:\s+(?:technical|core|key|basic))?"
+        r"(?:\s+(?:skills|qualifications|requirements|experience|background))?"
+        r"|requirements?|qualifications?|key qualifications|"
+        r"what we(?:'|’)re looking for|what we are looking for|"
         r"what you(?:'|’)ll (?:need|bring)|what you bring|who you are|you have|you(?:'|’)ll have|"
-        r"must[ -]haves?|skills(?: and experience| & experience)?|about you|ideal candidate|minimum qualifications",
+        r"about you|ideal candidate|skills(?: and| &)\s*(?:qualifications|requirements)",
+        re.IGNORECASE,
+    )),
+    ("general", re.compile(
+        r"(?:technical\s+|core\s+)?skills(?:\s+(?:and|&)\s+(?:experience|technologies|tools))?"
+        r"|technologies|tech stack|tools(?:\s+(?:and|&)\s+technologies)?",
         re.IGNORECASE,
     )),
     ("responsibilities", re.compile(
-        r"responsibilit\w*|what you(?:'|’)ll do|what you will do|your role|the role|day[- ]to[- ]day|"
-        r"in this role|your impact|key duties|duties|you will",
+        r"responsibilit\w*|what you(?:'|’)ll do|what you will do|what you(?:'|’)ll be doing|"
+        r"your role|the role|day[- ]to[- ]day|in this role|your impact|key duties|duties",
         re.IGNORECASE,
     )),
     ("about", re.compile(
-        r"about|who we are|our company|our team|benefits|perks|what we offer|compensation|salary|"
+        r"about(?:\s+(?:the\s+(?:role|company|team|position)|us))?|"
+        r"who we are|our company|our team|benefits|perks|what we offer|compensation|salary|"
         r"location|why join|equal opportunity|how to apply",
         re.IGNORECASE,
     )),
 )
-_COUNTED_SECTIONS = {"requirements", "responsibilities", "nice"}
+_COUNTED_SECTIONS = {"requirements", "responsibilities", "nice", "general"}
 _BULLET_RE = re.compile(r"^(?:[\s•▪◦·*\-–—>]+|\d{1,2}[.)]\s+)")
 _INLINE_LABEL_RE = re.compile(r"^(?P<label>[A-Za-z][A-Za-z '’&/-]{1,40}):\s*(?P<rest>\S.*)$")
 
@@ -204,31 +232,51 @@ def _catalog_hits(text: str, patterns: dict[str, list[re.Pattern[str]]]) -> list
     return [label for label, items in patterns.items() if any(p.search(text) for p in items)]
 
 
-def _heading_kind(text: str) -> str | None:
-    """Section kind if the line is a heading such as "What we're looking for" or "Nice to have:"."""
-    stripped = text.strip().rstrip(":").strip()
-    if not stripped or len(stripped.split()) > 6 or stripped.endswith((".", "!", "?")):
+def _heading_kind(text: str, *, bulleted: bool = False) -> str | None:
+    """Section kind if the line is a heading such as "Required Skills" or "Preferred Skills:"."""
+    cleaned = re.sub(r"^[#*_`\s]+|[#*_`\s]+$", "", text.strip())
+    has_colon = cleaned.endswith(":")
+    stripped = cleaned.rstrip(":").strip()
+    stripped = re.sub(r"^[#*_`\s]+|[#*_`\s]+$", "", stripped)
+    if not stripped or "," in stripped or len(stripped.split()) > 7 or stripped.endswith((".", "!", "?")) or _INLINE_LABEL_RE.match(stripped):
+        return None
+    # Parenthetical / short qualified headings (e.g. "Skills (Preferred)", "Additional Bonus Skills")
+    # should classify before concrete requirement lines are mistaken for headings.
+    has_concrete_item = bool(
+        extract_skills(stripped).skills or _EXPERIENCE_RE.search(stripped) or _DEGREE_RE.search(stripped)
+    )
+    if has_concrete_item and not has_colon:
         return None
     lowered = stripped.casefold()
     if lowered.startswith("about") and not lowered.startswith("about you"):
-        return "about"
+        return None if bulleted and not has_colon else "about"
+    if _NICE_QUALIFIER_RE.search(stripped) and not _MANDATORY_QUALIFIER_RE.search(stripped):
+        return "nice"
     for kind, pattern in _HEADING_PATTERNS:
-        if pattern.fullmatch(stripped) or (text.strip().endswith(":") and pattern.search(stripped)):
+        if bulleted and not has_colon and kind in {"about", "responsibilities"}:
+            continue
+        if pattern.fullmatch(stripped) or (has_colon and pattern.search(stripped)):
             return kind
         if pattern.match(stripped) and len(stripped.split()) <= 4:
             return kind
+    if _MANDATORY_QUALIFIER_RE.search(stripped) and re.search(r"\b(?:skills|qualifications|requirements|experience)\b", stripped, re.IGNORECASE):
+        return "requirements"
     return None
 
 
-def _split_pieces(job_description: str) -> list[str]:
-    pieces: list[str] = []
+def _split_pieces(job_description: str) -> list[tuple[str, bool]]:
+    pieces: list[tuple[str, bool]] = []
     for raw_line in job_description.splitlines():
-        for part in re.split(r"\s[•▪◦]\s", raw_line):
-            part = _BULLET_RE.sub("", part).strip()
+        for raw_part in re.split(r"\s[•▪◦]\s", raw_line):
+            is_bulleted = bool(_BULLET_RE.match(raw_part))
+            part = _BULLET_RE.sub("", raw_part).strip()
             if not part:
                 continue
             # Paragraphs: one piece per sentence, so each requirement keeps its own priority.
-            pieces.extend(s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z•])", part) if s.strip())
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z•])", part):
+                sentence = sentence.strip()
+                if sentence:
+                    pieces.append((sentence, is_bulleted))
     return pieces
 
 
@@ -272,6 +320,15 @@ def _extract_from_line(text: str, priority: str) -> list[Requirement]:
     return found
 
 
+def _resolve_priority(line_section: str, content: str) -> str:
+    """Resolve requirement priority without defaulting ambiguous/untitled items to mandatory."""
+    if line_section == "nice" or _NICE_CUE_RE.search(content):
+        return NICE_TO_HAVE
+    if line_section in {"requirements", "responsibilities"} or _MANDATORY_CUE_RE.search(content):
+        return MANDATORY
+    return UNSPECIFIED
+
+
 def extract_job_requirements(job_description: str | None) -> JobRequirements:
     """Split a job description into requirement lines and structured requirements with priorities."""
     result = JobRequirements()
@@ -280,8 +337,8 @@ def extract_job_requirements(job_description: str | None) -> JobRequirements:
 
     by_key: dict[tuple[str, str], Requirement] = {}
     section = "untitled"
-    for piece in _split_pieces(job_description):
-        heading = _heading_kind(piece)
+    for piece, is_bulleted in _split_pieces(job_description):
+        heading = _heading_kind(piece, bulleted=is_bulleted)
         if heading:
             section = heading
             continue
@@ -289,11 +346,18 @@ def extract_job_requirements(job_description: str | None) -> JobRequirements:
         line_section, content = section, piece
         inline = _INLINE_LABEL_RE.match(piece)
         if inline:
-            label_kind = _heading_kind(inline.group("label") + ":")
+            label = inline.group("label")
+            label_kind = _heading_kind(label + ":")
             if label_kind:
-                line_section, content = label_kind, inline.group("rest").strip()
+                content = inline.group("rest").strip()
+                if section == "nice" and not (
+                    label_kind == "nice" or (label_kind == "requirements" and _MANDATORY_QUALIFIER_RE.search(label))
+                ):
+                    line_section = "nice"
+                else:
+                    line_section = label_kind
 
-        priority = NICE_TO_HAVE if line_section == "nice" or _NICE_CUE_RE.search(content) else MANDATORY
+        priority = _resolve_priority(line_section, content)
         found = _extract_from_line(content, priority)
 
         counted = line_section in _COUNTED_SECTIONS or bool(found) or (
@@ -309,15 +373,15 @@ def extract_job_requirements(job_description: str | None) -> JobRequirements:
             if existing is None:
                 by_key[key] = requirement
                 result.requirements.append(requirement)
-            elif existing.priority == NICE_TO_HAVE and requirement.priority == MANDATORY:
-                # Asked for firmly anywhere in the description: it is a must-have.
-                existing.priority = MANDATORY
+            elif _PRIORITY_RANK[requirement.priority] > _PRIORITY_RANK[existing.priority]:
+                # Higher-specificity requirement mention (mandatory > nice_to_have > unspecified) wins.
+                existing.priority = requirement.priority
 
     result.role_title = extract_role_title(job_description)
     # Only the strongest years-of-experience requirement is kept.
     experience = [r for r in result.requirements if r.kind == "experience"]
     if len(experience) > 1:
-        keep = max(experience, key=lambda r: (r.priority == MANDATORY, r.years or 0))
+        keep = max(experience, key=lambda r: (_PRIORITY_RANK.get(r.priority, 0), r.years or 0))
         result.requirements = [r for r in result.requirements if r.kind != "experience" or r is keep]
     result.role_family = _role_family(result.role_title, result.requirements)
     return result
@@ -447,14 +511,18 @@ def evaluate_requirements(
         _evaluate(r, resume_text, lookup, related, resume_skills, extracted.role_family)
         for r in extracted.requirements
     ]
-    items.sort(key=lambda i: i["priority"] != MANDATORY)  # stable: must-haves first, JD order kept
+    items.sort(key=lambda i: -_PRIORITY_RANK.get(i["priority"], 0))  # stable: mandatory, nice_to_have, unspecified
 
     line_count = len(extracted.lines)
     unrecognized = [line.text for line in extracted.lines if not line.recognized]
-    recognized_lines = line_count - len(unrecognized)
+    recognized_lines = sum(1 for line in extracted.lines if line.recognized)
     mandatory = [i for i in items if i["priority"] == MANDATORY]
     nice = [i for i in items if i["priority"] == NICE_TO_HAVE]
+    unspecified = [i for i in items if i["priority"] == UNSPECIFIED]
     mandatory_counts = _counts(mandatory)
+    nice_counts = _counts(nice)
+    unspecified_counts = _counts(unspecified)
+    total_counts = _counts(items)
 
     if not items:
         assessment = "none"
@@ -475,14 +543,25 @@ def evaluate_requirements(
             parts.append(f"{len(unrecognized)} of {line_count} requirement lines were not recognized")
         if mandatory_counts[UNVERIFIED]:
             parts.append(f"{_plural(mandatory_counts[UNVERIFIED], 'must-have requirement')} cannot be verified from the resume text")
-        message = "Partial assessment: " + " and ".join(parts) + "."
+        message = (
+            f"Partial assessment: checked {_plural(len(items), 'requirement')} from {recognized_lines} of {line_count} "
+            f"recognized lines ({' and '.join(parts)})."
+        )
     else:
         assessment = "comprehensive"
-        message = f"All {line_count} requirement lines were recognized and checked against the resume."
+        message = (
+            f"All {line_count} requirement lines were recognized "
+            f"({_plural(len(items), 'requirement')} checked against the resume)."
+        )
 
     return {
         "items": items,
-        "summary": {MANDATORY: mandatory_counts, NICE_TO_HAVE: _counts(nice)},
+        "summary": {
+            MANDATORY: mandatory_counts,
+            NICE_TO_HAVE: nice_counts,
+            UNSPECIFIED: unspecified_counts,
+            "total": total_counts,
+        },
         "line_count": line_count,
         "recognized_line_count": recognized_lines,
         "unrecognized_lines": unrecognized,

@@ -344,6 +344,9 @@ export default function AnalysisDashboard({ parsedResume }) {
               <h3 id="requirements-title">Must-haves vs. nice-to-haves</h3>
             </div>
             <div className="requirements-meta">
+              {requirements.totals?.total > 0 && (
+                <span className="chart-badge">{requirements.totalLabel}</span>
+              )}
               <span className="chart-badge"><ListChecks size={12} /> {requirements.lineLabel}</span>
               <span className={`assessment-pill assessment-${requirements.assessment}`}>{requirements.assessmentLabel}</span>
             </div>
@@ -353,6 +356,11 @@ export default function AnalysisDashboard({ parsedResume }) {
             <RequirementColumn title="Must-have" group={requirements.mandatory} emptyText="No must-have requirements were recognized." />
             <RequirementColumn title="Nice-to-have" group={requirements.niceToHave} emptyText="No nice-to-have requirements were recognized." />
           </div>
+          {requirements.unspecified?.items?.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <RequirementColumn title="Priority not specified" group={requirements.unspecified} emptyText="" />
+            </div>
+          )}
           {requirements.unrecognizedLines.length > 0 && (
             <details className="unrecognized-requirements">
               <summary>

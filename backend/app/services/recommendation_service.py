@@ -33,8 +33,8 @@ DEFAULT_OLLAMA_NUM_PREDICT = 1024
 # deepseek-r1:1.5b (Ollama 0.33) still reasons inside "response", often in an unclosed <think>
 # block, and runs out of tokens before writing the bullets.
 DEFAULT_OLLAMA_THINK = True
-MAX_RESUME_CHARS = 3500
-MAX_JOB_CHARS = 2500
+MAX_RESUME_CHARS = 2400
+MAX_JOB_CHARS = 1600
 MAX_RECOMMENDATIONS = 3
 # Each recommendation must be short: at most two sentences and this many words.
 MAX_RECOMMENDATION_SENTENCES = 2
@@ -352,6 +352,44 @@ def _drop_reason(text: str) -> str | None:
     return None
 
 
+_CODE_FENCE_RE = re.compile(r"^```.*$")
+_LIST_MARKER_RE = re.compile(r"^(?:(?:[-*•\u2022\u2013\u2014]+|(?:\(?\d+\)?[.)]|\[\d+\]))\s*)+")
+_DANGLING_END_WORDS = frozenset(
+    """a an and as at by for from in into of on or the to using with your their its our""".split()
+)
+
+
+def _strip_reasoning_blocks(raw_text: str) -> str:
+    """Remove closed or unclosed <think>/<thinking> blocks emitted by reasoning models."""
+    cleaned = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", raw_text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<think(?:ing)?>.*$", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    return cleaned.strip()
+
+
+def _clean_candidate_line(raw_line: str) -> str:
+    """Normalize DeepSeek/Ollama list markers, labels, and inline markdown wrappers."""
+    line = raw_line.strip()
+    if not line or _CODE_FENCE_RE.match(line) or set(line) <= {"-", "*", "_", "=", "`"}:
+        return ""
+    cleaned = line.replace("**", "").replace("__", "").replace("`", "").strip()
+    cleaned = _LIST_MARKER_RE.sub("", cleaned).strip()
+    cleaned = _LINE_LABEL_RE.sub("", cleaned).strip()
+    cleaned = _LIST_MARKER_RE.sub("", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _looks_like_complete_unpunctuated_sentence(text: str) -> bool:
+    """True when a non-truncated bullet is a finished sentence that merely omitted a period."""
+    if len(text) < 20 or len(text.split()) < 5:
+        return False
+    if text.count("(") != text.count(")"):
+        return False
+    if text[-1] in ",:;-(\"'":
+        return False
+    last_word = text.split()[-1].rstrip(".,!?\"')").casefold()
+    return last_word not in _DANGLING_END_WORDS
+
+
 def analyze_llm_output(
     raw_text: str,
     *,
@@ -386,23 +424,14 @@ def analyze_llm_output(
     if not raw_text or not raw_text.strip():
         return analysis
 
-    # Remove closed <think>...</think> reasoning blocks, and strip any unclosed trailing <think> block.
-    without_think = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE)
-    without_think = re.sub(r"<think>.*$", "", without_think, flags=re.DOTALL | re.IGNORECASE).strip()
+    # Remove closed and unclosed <think>/<thinking> reasoning blocks.
+    without_think = _strip_reasoning_blocks(raw_text)
     if not without_think:
         return analysis
 
     candidates: list[str] = []
     for raw_line in without_think.splitlines():
-        line = raw_line.strip()
-        if not line or set(line) <= {"-", "*", "_", "="}:
-            continue
-        # Strip list markers, including doubled ones such as "- - Learn ..." or "1. - Learn ...".
-        cleaned = re.sub(r"^(?:(?:[-*•]+|\d+[.)])\s*)+", "", line).strip()
-        # Drop labels such as "Bullet 2:", "Recommendation 1 (gap) -" that the model adds before the advice.
-        cleaned = _LINE_LABEL_RE.sub("", cleaned).strip()
-        cleaned = cleaned.replace("**", "").replace("`", "").strip()
-        cleaned = re.sub(r"\s+", " ", cleaned)
+        cleaned = _clean_candidate_line(raw_line)
         if cleaned:
             candidates.append(cleaned)
 
@@ -413,6 +442,12 @@ def analyze_llm_output(
     if truncated and candidates and not _is_complete_sentence(candidates[-1]):
         candidates.pop()
         dropped["incomplete"] += 1
+
+    # Normalize non-truncated bullet lines that are complete sentences missing only a trailing period.
+    candidates = [
+        item + "." if (not _TERMINAL_PUNCT_RE.search(item) and _looks_like_complete_unpunctuated_sentence(item)) else item
+        for item in candidates
+    ]
 
     # Small models sometimes repeat lines from the prompt; those are not recommendations.
     normalized_sources = [_normalize_for_echo_check(text) for text in source_texts if text and text.strip()]
@@ -569,51 +604,73 @@ def _build_prompt(
     portfolio_missing = "Portfolio" in gaps["missing_mandatory"] + gaps["missing_nice_to_have"]
 
     gap_rule = (
-        f"- Second bullet: start with 'Learn {gap_focus}' and name one small, specific project you could build with it. "
-        f"You do not have {gap_focus} yet, so never say or imply that you do.\n"
+        f"- Bullet 2: start with 'Learn {gap_focus}' and name one small, specific project you could build with it. "
+        f"You do not have {gap_focus} yet, so never imply that you do.\n"
         if gap_focus
-        else "- Second bullet: start with 'Build a design portfolio' with two case studies that show your design process "
-        "(research, wireframes, prototypes, testing). You do not have a design portfolio yet, so never say or imply that you do.\n"
+        else "- Bullet 2: start with 'Build a design portfolio' with two case studies showing your design process "
+        "(research, wireframes, prototypes, testing). You do not have a design portfolio yet.\n"
         if portfolio_missing and design_role
-        else "- Second bullet: start with 'Build a portfolio' and name two projects from your resume to turn into case studies. "
-        "You do not have a portfolio yet, so never say or imply that you do.\n"
+        else "- Bullet 2: start with 'Build a portfolio' turning two resume projects into case studies. "
+        "You do not have a portfolio yet.\n"
         if portfolio_missing
-        else "- Second bullet: suggest one concrete project or measurable result that deepens a skill you already show.\n"
+        else "- Bullet 2: suggest one concrete project or metric deepening a skill you already show.\n"
     )
-    requirement_facts = (
-        f"- Must-have requirements the resume does NOT show: {_format_labels(gaps['missing_mandatory'])}\n"
-        f"- Nice-to-have requirements the resume does NOT show: {_format_labels(gaps['missing_nice_to_have'])}\n"
-        f"- Must-haves that cannot be verified from the resume (never claim them): {_format_labels(gaps['unverified_mandatory'])}\n"
-        if requirements
+    first_met = matched_flat[0] if matched_flat else None
+    second_met = matched_flat[1] if len(matched_flat) > 1 else None
+    bullet1_rule = (
+        f"- Bullet 1: tailor your {first_met} project or experience to this role with concrete action.\n"
+        if first_met
+        else "- Bullet 1: tailor one specific skill or project from your resume to this role.\n"
+    )
+    bullet3_rule = (
+        f"- Bullet 3: reword your resume summary around {second_met} using only skills from SHOWS (never mention skills in does NOT show).\n"
+        if second_met
+        else "- Bullet 3: reword your resume summary or project descriptions for this role, using only skills you already show.\n"
+    )
+    related_block = (
+        f"- Related resume evidence (partial evidence only):\n{_format_related(related_skills)}\n"
+        if related_skills
         else ""
     )
-
+    requirement_lines: list[str] = []
+    if requirements:
+        if gaps["missing_mandatory"]:
+            requirement_lines.append(
+                f"- Must-have requirements the resume does NOT show: {_format_labels(gaps['missing_mandatory'])}"
+            )
+        if gaps["missing_nice_to_have"]:
+            requirement_lines.append(
+                f"- Nice-to-have requirements the resume does NOT show: {_format_labels(gaps['missing_nice_to_have'])}"
+            )
+        if gaps["unverified_mandatory"]:
+            requirement_lines.append(
+                "- Must-haves that cannot be verified from the resume (never claim them): "
+                f"{_format_labels(gaps['unverified_mandatory'])}"
+            )
+    requirement_block = ("\n".join(requirement_lines) + "\n") if requirement_lines else ""
     role_line = (
-        f"- Target role: {role_title}. Every bullet must help you get this role; never suggest work the job does not ask for.\n"
+        f"- Target role: {role_title}. Keep every bullet relevant to this role.\n"
         if role_title
         else ""
     )
     return (
-        "You are a career coach. Write to the job seeker as 'you'; never use their name or third person such as 'he', 'she' or 'they'.\n"
-        "FACTS (do not contradict them):\n"
+        "You are a career coach writing to the job seeker as 'you' "
+        "(never use 'I', 'he', 'she', 'they', and never use their name).\n"
+        "FACTS (do not contradict):\n"
         f"{role_line}"
         f"- Skills the resume SHOWS (job requirements already met): {matched_text}\n"
         f"- Job skills the resume does NOT show ({len(missing_flat)}): {missing_text}\n"
-        f"- Related resume evidence for some missing skills (partial evidence, not the same skill):\n{_format_related(related_skills)}\n"
-        f"{requirement_facts}"
-        f"- Scores: exact_match={match_score if match_score is not None else 'N/A'}, "
-        f"semantic_similarity={semantic_score if semantic_score is not None else 'N/A'}, "
-        f"overall={overall_score if overall_score is not None else 'N/A'}\n\n"
-        "Write exactly 3 bullets. Each bullet is one or two short sentences, at most 35 words in total, and ends with a period.\n"
-        "Every bullet is an instruction, not a question: it names a specific skill, project or result and one concrete action.\n"
-        "- First bullet: how you can present one specific skill or project from your resume for this role.\n"
+        f"{related_block}"
+        f"{requirement_block}\n"
+        "RULES:\n"
+        "- Each bullet is one or two short sentences, at most 35 words, ending with a period.\n"
+        "- Start every bullet with an imperative verb (never start with 'How', 'What', or 'Why').\n"
+        f"{bullet1_rule}"
         f"{gap_rule}"
-        "- Third bullet: how to reword your resume summary or project descriptions for this role, using only skills you already show.\n"
-        "Base every bullet on the FACTS above: a requirement of this job, missing or met. No generic advice. "
-        "Each bullet covers a different requirement. Never invent numbers, percentages or results that are not on the resume. "
-        "Never use 'highlight', 'emphasize', 'showcase', 'mention' or 'leverage' with a skill from the NOT list. "
-        "Do not copy sentences from the resume or job description.\n"
-        "Output only the 3 bullets, each starting with '- ', with no introduction or closing text.\n\n"
+        f"{bullet3_rule}"
+        "- Each bullet must focus on a different requirement. No generic advice. Never invent numbers, copy input text, "
+        "or use 'highlight', 'emphasize', 'showcase', or 'leverage' with a skill from does NOT show.\n"
+        "Output ONLY the 3 bullets, each starting with '- ', with no intro or closing text.\n\n"
         f"Resume excerpt:\n{_hide_name(redact_contact_info(resume_text), name_tokens).strip()[:MAX_RESUME_CHARS]}\n\n"
         f"Job description excerpt:\n{redact_contact_info(job_description).strip()[:MAX_JOB_CHARS]}\n"
     )
@@ -748,7 +805,11 @@ def generate_recommendations(
                 break
             return failure("unavailable", "Local Ollama returned an unexpected response format.")
 
-        raw_response = str(data.get("response") or "")
+        raw_response = str(
+            data.get("response")
+            or ((data.get("message") or {}).get("content") if isinstance(data.get("message"), dict) else "")
+            or ""
+        )
         last_done_reason = str(data.get("done_reason") or "").lower()
         truncated = last_done_reason == "length"
         if raw_response.strip():

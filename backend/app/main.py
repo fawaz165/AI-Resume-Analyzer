@@ -19,11 +19,20 @@ if not logging.getLogger().handlers:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 logging.getLogger("resumeai.timing").setLevel(logging.INFO)
+logging.getLogger("resumeai.startup").setLevel(logging.INFO)
+
+_allowed_cors_origins = get_cors_origins()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if history_enabled():
+    is_history_enabled = history_enabled()
+    logging.getLogger("resumeai.startup").info(
+        "ResumeAI startup config: allowed_origins=%s, history=%s",
+        ", ".join(_allowed_cors_origins) if _allowed_cors_origins else "<none>",
+        "enabled" if is_history_enabled else "disabled",
+    )
+    if is_history_enabled:
         try:
             init_db()
         except HistoryDatabaseError as exc:
@@ -49,7 +58,7 @@ app = FastAPI(
 # The API uses no cookies or auth headers, so credentials are not allowed cross-origin.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=get_cors_origins(),
+    allow_origins=_allowed_cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Content-Type"],

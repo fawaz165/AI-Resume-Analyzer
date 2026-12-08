@@ -232,3 +232,102 @@ def test_generate_recommendations_handles_ollama_unavailable_and_timeout(monkeyp
     assert timed_out.available is False
     assert timed_out.status == "timeout"
     assert timed_out.recommendations == []
+
+
+def test_regression_valid_output_with_deepseek_formatting_variants(monkeypatch):
+    def fake_urlopen(request, timeout=150.0):
+        return _FakeUrlopenResponse(
+            json.dumps(
+                {
+                    "done_reason": "stop",
+                    "thinking": "Reasoning stays in the thinking field.",
+                    "response": (
+                        "```markdown\n"
+                        "**1.** Tailor your Python backend endpoints for API reliability\n"
+                        "- **Recommendation 2:** Learn Docker by containerizing one FastAPI service\n"
+                        "(3) **Bullet 3:** Reword your summary to emphasize PostgreSQL indexing.\n"
+                        "```"
+                    ),
+                }
+            ).encode("utf-8")
+        )
+
+    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fake_urlopen)
+    result = generate_recommendations(
+        resume_text="Built Python and FastAPI microservices backed by PostgreSQL.",
+        job_description="Need Python, FastAPI, PostgreSQL, and Docker.",
+        matched_skills={"Programming Languages": ["Python"], "Databases": ["PostgreSQL"]},
+        missing_skills={"DevOps": ["Docker"]},
+    )
+    assert result.available is True
+    assert result.status == "available"
+    assert result.recommendations == [
+        "Tailor your Python backend endpoints for API reliability.",
+        "Learn Docker by containerizing one FastAPI service.",
+        "Reword your summary to emphasize PostgreSQL indexing.",
+    ]
+
+
+def test_regression_incomplete_trailing_conjunction_and_reasoning_tags(monkeypatch):
+    def fake_urlopen(request, timeout=150.0):
+        return _FakeUrlopenResponse(
+            json.dumps(
+                {
+                    "done_reason": "stop",
+                    "response": (
+                        "<thinking>Evaluating resume and missing requirements...</thinking>\n"
+                        "- Build a small FastAPI project and\n"
+                        "<think>Unclosed trailing reasoning should not leak"
+                    ),
+                }
+            ).encode("utf-8")
+        )
+
+    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fake_urlopen)
+    result = generate_recommendations(
+        resume_text="Python FastAPI developer.",
+        job_description="Need Python, FastAPI, and Docker.",
+        matched_skills={"Programming Languages": ["Python"]},
+        missing_skills={"DevOps": ["Docker"]},
+    )
+    assert result.available is False
+    assert result.status == "incomplete"
+    assert result.recommendations == []
+
+
+def test_regression_repeated_hallucinations_and_partial_results_never_fabricated(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("OLLAMA_THINK", "true")
+
+    def fake_urlopen(request, timeout=150.0):
+        return _FakeUrlopenResponse(
+            json.dumps(
+                {
+                    "done_reason": "stop",
+                    "message": {
+                        "content": (
+                            "- Tailor your FastAPI API project to emphasize database latency.\n"
+                            "- Rewrite your summary with FastAPI endpoints you shipped at scale.\n"
+                            "- Highlight your Kubernetes orchestration skills in production.\n"
+                            "- Quantify your Python API throughput gains by 45% in your summary.\n"
+                        )
+                    },
+                }
+            ).encode("utf-8")
+        )
+
+    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fake_urlopen)
+    result = generate_recommendations(
+        resume_text="Python and FastAPI developer.",
+        job_description="Need Python, FastAPI, and Kubernetes.",
+        matched_skills={"Programming Languages": ["Python"], "Frameworks": ["FastAPI"]},
+        missing_skills={"DevOps": ["Kubernetes"]},
+    )
+    assert result.available is True
+    assert result.status == "available"
+    assert result.recommendations == ["Tailor your FastAPI API project to emphasize database latency."]
+    assert "1 of 3" in (result.message or "")
+    assert "duplicate" in (result.message or "")
+    assert "implied experience with a missing skill" in (result.message or "")
+    assert "stated numbers or results not on the resume" in (result.message or "")
+    assert "Missing recommendations are not filled in automatically." in (result.message or "")
