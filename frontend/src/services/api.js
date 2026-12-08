@@ -4,7 +4,14 @@ export const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://127.0.0.1:
 export const ANALYSIS_TIMEOUT_MS = 300000
 export const ANALYSIS_TIMEOUT_MESSAGE = 'AI analysis is taking longer than expected.'
 
-const api = axios.create({ baseURL: API_BASE_URL, timeout: 10000, headers: { Accept: 'application/json' } })
+export const DEFAULT_API_HEADERS = {
+  Accept: 'application/json',
+  'ngrok-skip-browser-warning': 'true',
+}
+
+const api = axios.create({ baseURL: API_BASE_URL, timeout: 10000, headers: DEFAULT_API_HEADERS })
+
+export default api
 
 let inFlightAnalysis = null
 

@@ -61,7 +61,7 @@ app.add_middleware(
     allow_origins=_allowed_cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Accept", "Content-Type"],
+    allow_headers=["Accept", "Content-Type", "ngrok-skip-browser-warning"],
 )
 
 app.include_router(health_router)

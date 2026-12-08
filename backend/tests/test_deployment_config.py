@@ -117,12 +117,13 @@ def test_public_demo_vercel_cors_and_startup_diagnostics(monkeypatch, fresh_clie
                 headers={
                     "Origin": vercel_origin,
                     "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Accept, Content-Type",
+                    "Access-Control-Request-Headers": "Accept, Content-Type, ngrok-skip-browser-warning",
                 },
             )
             assert preflight.status_code == 200
             assert preflight.headers["access-control-allow-origin"] == vercel_origin
             assert preflight.headers["access-control-allow-origin"] != "*"
+            assert "ngrok-skip-browser-warning" in preflight.headers["access-control-allow-headers"].lower()
             assert "access-control-allow-credentials" not in preflight.headers
 
             disallowed = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
@@ -135,6 +136,56 @@ def test_public_demo_vercel_cors_and_startup_diagnostics(monkeypatch, fresh_clie
 
     startup_messages = [rec.message for rec in caplog.records if rec.name == "resumeai.startup"]
     assert any(vercel_origin in msg and "history=disabled" in msg for msg in startup_messages)
+
+
+def test_launcher_scripts_configure_persistent_cors_history_and_demo_settings(monkeypatch, fresh_client):
+    expected_origins = (
+        "https://ai-resume-analyzer-puce-omega-38.vercel.app,"
+        "http://127.0.0.1:5173,"
+        "http://localhost:5173"
+    )
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    start_project = (repo_root / "start_project.bat").read_text(encoding="utf-8")
+    start_public = (repo_root / "start_public_demo.bat").read_text(encoding="utf-8")
+
+    for script in (start_project, start_public):
+        assert f"CORS_ORIGINS={expected_origins}" in script
+        assert "HISTORY_ENABLED=false" in script
+        assert "127.0.0.1" in script and "8000" in script
+
+    # start_project.bat also enforces the env vars in the PowerShell Uvicorn launch process.
+    assert "$env:CORS_ORIGINS = '" + expected_origins + "'" in start_project
+    assert "$env:HISTORY_ENABLED = 'false'" in start_project
+
+    for setting in (
+        "OLLAMA_THINK=true",
+        "OLLAMA_MAX_ATTEMPTS=2",
+        "OLLAMA_NUM_PREDICT=1024",
+        "OLLAMA_TIMEOUT_SECONDS=120",
+    ):
+        assert setting in start_public
+
+    monkeypatch.setenv("CORS_ORIGINS", expected_origins)
+    monkeypatch.setenv("HISTORY_ENABLED", "false")
+    with fresh_client() as client:
+        for origin in expected_origins.split(","):
+            health = client.get("/api/health", headers={"Origin": origin})
+            assert health.status_code == 200
+            assert health.headers["access-control-allow-origin"] == origin
+            preflight = client.options(
+                "/api/resumes/parse",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "Accept, Content-Type, ngrok-skip-browser-warning",
+                },
+            )
+            assert preflight.status_code == 200
+            assert preflight.headers["access-control-allow-origin"] == origin
+            assert "ngrok-skip-browser-warning" in preflight.headers["access-control-allow-headers"].lower()
+        denied = client.get("/api/health", headers={"Origin": "https://evil.example.org"})
+        assert "access-control-allow-origin" not in denied.headers
+        assert client.get("/api/history").status_code == 403
 
 
 @pytest.mark.parametrize("value,expected", [(None, True), ("true", True), ("1", True), ("false", False), ("0", False), ("OFF", False)])

@@ -14,6 +14,9 @@ set "OLLAMA_KEEP_ALIVE=30m"
 set "BACKEND_PID_FILE=%PROJECT_ROOT%.resumeai-backend.pid"
 set "FRONTEND_PID_FILE=%PROJECT_ROOT%.resumeai-frontend.pid"
 set "VENV_PY=%BACKEND_DIR%\venv\Scripts\python.exe"
+set "FRONTEND_ORIGIN="
+set "CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173"
+set "HISTORY_ENABLED=false"
 
 :MENU
 cls
@@ -48,6 +51,8 @@ call :CHECK_OLLAMA
 
 echo.
 echo Starting servers and checking readiness (maximum 20 seconds)...
+echo CORS origins: !CORS_ORIGINS!
+echo History enabled: !HISTORY_ENABLED!
 set "BACKEND_STATUS=Startup check failed"
 set "FRONTEND_STATUS=Startup check failed"
 set "BROWSER_OPENED=0"
@@ -60,6 +65,8 @@ echo.
 echo ============================================================
 echo Frontend: !FRONTEND_URL!  [!FRONTEND_STATUS!]
 echo Backend:  !BACKEND_URL!  [!BACKEND_STATUS!]
+echo CORS:     !CORS_ORIGINS!
+echo History:  !HISTORY_ENABLED!
 echo Ollama:   !OLLAMA_URL!  [!OLLAMA_STATUS!]
 echo Model:    !OLLAMA_MODEL!  [!OLLAMA_MODEL_STATUS!]
 echo API docs: !BACKEND_URL!/docs
@@ -538,6 +545,9 @@ if ($backendPortOpen) {
         $backendState = 'Starting'
     } else {
         try {
+            $env:FRONTEND_ORIGIN = ''
+            $env:CORS_ORIGINS = 'https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173'
+            $env:HISTORY_ENABLED = 'false'
             $backendProc = Start-Process -FilePath $env:VENV_PY -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' -WorkingDirectory $env:BACKEND_DIR -WindowStyle Normal -PassThru
             Set-Content -LiteralPath $env:BACKEND_PID_FILE -Value $backendProc.Id -Encoding ascii
             $backendState = 'Starting'

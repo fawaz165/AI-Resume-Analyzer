@@ -1,15 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import {
+import api, {
   ANALYSIS_TIMEOUT_MESSAGE,
   ANALYSIS_TIMEOUT_MS,
+  DEFAULT_API_HEADERS,
   formatHistoryError,
   formatParseError,
 } from '../src/services/api.js'
 
-test('analysis timeout is configured to 300 seconds', () => {
+test('analysis timeout and ngrok browser-warning skip header are configured', () => {
   assert.equal(ANALYSIS_TIMEOUT_MS, 300000)
+  assert.equal(DEFAULT_API_HEADERS['ngrok-skip-browser-warning'], 'true')
+  assert.equal(api.defaults.headers['ngrok-skip-browser-warning'], 'true')
 })
 
 test('formatParseError returns clear AI analysis timeout message on timeout', () => {
