@@ -20,6 +20,7 @@ $OllamaUrl = 'http://127.0.0.1:11434'
 $OllamaTagsUrl = "${OllamaUrl}/api/tags"
 $OllamaModel = 'deepseek-r1:1.5b'
 $NgrokApiUrl = 'http://127.0.0.1:4040/api/tunnels'
+$DefaultNgrokDomain = 'negation-cotton-drew.ngrok-free.dev'
 
 $AppDataRoot = Join-Path $env:LOCALAPPDATA 'ResumeAI'
 $LogDir = Join-Path $AppDataRoot 'logs'
@@ -157,10 +158,16 @@ function Ensure-BackendRunning {
         throw "Backend Python venv not found at $VenvPy. Run start_project.bat once to install dependencies."
     }
 
-    $body = Get-HttpBody -Client $Client -Url $BackendHealthUrl
-    if ($body -and ($body.IndexOf('AI Resume Analyzer', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-        Write-Log "FastAPI backend already healthy at $BackendHealthUrl (skipping duplicate launch)."
-        return $true
+    for ($i = 0; $i -lt 5; $i++) {
+        $body = Get-HttpBody -Client $Client -Url $BackendHealthUrl
+        if ($body -and ($body.IndexOf('AI Resume Analyzer', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            Write-Log "FastAPI backend already healthy at $BackendHealthUrl (skipping duplicate launch)."
+            return $true
+        }
+        if (!(Test-TcpPortListening -Port $BackendPort)) {
+            break
+        }
+        Start-Sleep -Milliseconds 1000
     }
     if (Test-TcpPortListening -Port $BackendPort) {
         throw "Port $BackendPort is already in use by another process that did not pass $BackendHealthUrl."
@@ -206,10 +213,16 @@ function Ensure-BackendRunning {
 
 function Ensure-FrontendRunning {
     param([Net.Http.HttpClient]$Client)
-    $body = Get-HttpBody -Client $Client -Url $LocalFrontendUrl
-    if ($body -and ($body.IndexOf('ResumeAI', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $body.IndexOf('/@vite/client', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-        Write-Log "Vite frontend already running at $LocalFrontendUrl."
-        return $true
+    for ($i = 0; $i -lt 5; $i++) {
+        $body = Get-HttpBody -Client $Client -Url $LocalFrontendUrl
+        if ($body -and ($body.IndexOf('ResumeAI', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $body.IndexOf('/@vite/client', [StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            Write-Log "Vite frontend already running at $LocalFrontendUrl."
+            return $true
+        }
+        if (!(Test-TcpPortListening -Port $FrontendPort)) {
+            break
+        }
+        Start-Sleep -Milliseconds 1000
     }
     if (Test-TcpPortListening -Port $FrontendPort) {
         throw "Port $FrontendPort is already in use by another process."
@@ -290,6 +303,7 @@ function Ensure-NgrokRunning {
     }
 
     $ngrokExe = Find-ExecutableFromCandidates -CommandName 'ngrok.exe' -CandidatePaths @(
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\ngrok.exe' }),
         $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ngrok.exe' }),
         $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\ngrok\ngrok.exe' }),
         $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'ngrok\ngrok.exe' }),
@@ -301,18 +315,19 @@ function Ensure-NgrokRunning {
         return $null
     }
 
-    $ngrokArgs = "http $BackendPort"
+    $domain = $DefaultNgrokDomain
     if (Test-Path -LiteralPath $NgrokDomainFile) {
         $rawDomain = (Get-Content -LiteralPath $NgrokDomainFile -Raw -ErrorAction SilentlyContinue)
         if ($rawDomain) {
-            $domain = ($rawDomain.Trim() -replace '^https?://', '').TrimEnd('/')
-            if ($domain -match '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$') {
-                $ngrokArgs = "http --url=$domain $BackendPort"
+            $candidateDomain = ($rawDomain.Trim() -replace '^https?://', '').TrimEnd('/')
+            if ($candidateDomain -match '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$') {
+                $domain = $candidateDomain
             } else {
-                Write-Log "Ignoring invalid static domain format in $NgrokDomainFile." 'WARN'
+                Write-Log "Ignoring invalid static domain format in $NgrokDomainFile; using default domain $DefaultNgrokDomain." 'WARN'
             }
         }
     }
+    $ngrokArgs = "http --url=$domain $BackendPort"
 
     $ngrokOut = Join-Path $LogDir 'ngrok-stdout.log'
     $ngrokErr = Join-Path $LogDir 'ngrok-stderr.log'
@@ -356,7 +371,7 @@ try {
         exit 0
     }
 
-    $httpClient = New-NoProxyHttpClient -TimeoutMs 2000
+    $httpClient = New-NoProxyHttpClient -TimeoutMs 10000
     try {
         Write-Log '=== ResumeAI AutoStart sequence initiated ==='
         $ollamaOk = Ensure-OllamaRunning -Client $httpClient

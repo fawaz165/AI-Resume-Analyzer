@@ -1,10 +1,35 @@
-# Deployment Guide (Render Blueprint)
+# Deployment Guide
 
-> **Status: Prepared, not deployed.** This repository includes [render.yaml](render.yaml), environment-variable configuration, and an optional Ollama container ([deploy/ollama/](deploy/ollama/Dockerfile)). Nothing has been deployed to a live Render account yet. Review **Security Warnings** and [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md) before exposing this application publicly.
+> **Current Status:**
+> - **Live Public Demo:** The React/Vite frontend is live on Vercel at https://ai-resume-analyzer-puce-omega-38.vercel.app/ and connects to the developer's Windows laptop backend via the persistent `ngrok` domain `negation-cotton-drew.ngrok-free.dev` -> `127.0.0.1:8000`.
+> - **Render Cloud Blueprint:** [render.yaml](render.yaml) and [deploy/ollama/](deploy/ollama/Dockerfile) are **prepared in the repository, not deployed** to a live Render account.
+> - **Demo Security Posture:** Review **Security Warnings** below and [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md) before opening any deployment to untrusted users. This demo has no authentication or rate limiting and is not production-secure.
 
 ---
 
-## 1. Deployment Architecture & Sizing
+## 1. Current Live Public Demo (Vercel + Laptop Backend via ngrok)
+
+| Layer | Host / Provider | Address / Entry Point | Notes |
+| :--- | :--- | :--- | :--- |
+| **Frontend (Public)** | Vercel (Static) | `https://ai-resume-analyzer-puce-omega-38.vercel.app/` | React 18 + Vite 6 static build hosted on Vercel; falls back to the persistent `ngrok` API origin when accessed publicly. |
+| **Public Tunnel** | `ngrok` | `negation-cotton-drew.ngrok-free.dev` | Free account-assigned persistent development domain forwarding HTTPS requests to local FastAPI (`127.0.0.1:8000`). |
+| **Backend & AI** | Developer Windows Laptop | `http://127.0.0.1:8000` | FastAPI + Uvicorn + PyMuPDF + CPU PyTorch (`all-MiniLM-L6-v2`) + local Ollama (`deepseek-r1:1.5b`). |
+| **Frontend (Local)** | Developer Windows Laptop | `http://127.0.0.1:5173/` | Vite dev server launched alongside the backend for local testing. |
+
+### Manual Startup & Runtime Controls
+
+- **Manual Launch Only:** The laptop services start **only** when the developer double-clicks [start_resumeai.bat](start_resumeai.bat), which invokes [resumeai_autostart.ps1](resumeai_autostart.ps1). Nothing starts automatically at Windows boot or logon.
+- **Startup Sequence:** Verifies or starts Ollama, launches FastAPI (`127.0.0.1:8000`), starts the Vite frontend (`127.0.0.1:5173`), starts `ngrok http 8000` with the persistent domain `negation-cotton-drew.ngrok-free.dev`, waits for health checks, and opens both `http://127.0.0.1:5173/` and `https://ai-resume-analyzer-puce-omega-38.vercel.app/`.
+- **Public Demo Environment Settings:** Sets `HISTORY_ENABLED=false` (SQLite writes disabled; `/api/history*` returns HTTP `403`), restricts `CORS_ORIGINS` to `https://ai-resume-analyzer-puce-omega-38.vercel.app`, `http://127.0.0.1:5173`, and `http://localhost:5173`, and configures Ollama with `OLLAMA_THINK=true`, `OLLAMA_NUM_PREDICT=1024`, `OLLAMA_MAX_ATTEMPTS=2`, and `OLLAMA_TIMEOUT_SECONDS=120`.
+- **Availability Requirement:** Public analysis requests depend on the developer's laptop being powered on, awake, online, and running [start_resumeai.bat](start_resumeai.bat). When the laptop is offline or shut down, the Vercel UI remains reachable, while live backend analysis endpoints are unavailable.
+
+---
+
+## 2. Prepared Render Blueprint (Not Deployed)
+
+> **Status: Prepared, not deployed.** This repository includes [render.yaml](render.yaml), environment-variable configuration, and an optional Ollama container ([deploy/ollama/Dockerfile](deploy/ollama/Dockerfile)) for a self-contained cloud deployment. Nothing has been deployed to a live Render account.
+
+### 2.1 Service Sizing
 
 | Service | Render Type | Root / Source | Resource & Notes |
 | :--- | :--- | :--- | :--- |
@@ -14,28 +39,28 @@
 
 ---
 
-## 2. Essential Environment Variables
+## 3. Essential Environment Variables
 
 Full reference is in [backend/.env.example](backend/.env.example) and [render.yaml](render.yaml).
 
-### Backend (`resumeai-api`)
+### Backend (`resumeai-api` / local FastAPI)
 - `PYTHON_VERSION`: Pinned to `3.11.9` in `render.yaml` to match the backend lockfiles.
-- `CORS_ORIGINS`: Exact comma-separated frontend URLs (e.g., `https://resumeai-web.onrender.com`). Restricts browser origins to this list when set.
-- `HISTORY_ENABLED`: Set **`false`** (Blueprint default) on public deployments until authentication exists; disables DB writes and returns `403` on `/api/history/*`.
+- `CORS_ORIGINS`: Exact comma-separated frontend URLs (e.g., `https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173`). Restricts browser origins to this list when set.
+- `HISTORY_ENABLED`: Set **`false`** on public deployments (live demo launchers and `render.yaml` default) until authentication exists; disables DB writes and returns `403` on `/api/history/*`.
 - `RESUMEAI_DB_PATH`: SQLite path on persistent disk when history is enabled (e.g., `/var/data/resumeai.db`).
-- `OLLAMA_BASE_URL`: Private Ollama endpoint (e.g., `http://resumeai-ollama:11434`).
-- `OLLAMA_MODEL` / `OLLAMA_TIMEOUT_SECONDS` / `OLLAMA_MAX_ATTEMPTS`: Defaults `deepseek-r1:1.5b`, `240`, `3`.
+- `OLLAMA_BASE_URL`: Ollama endpoint (`http://127.0.0.1:11434` locally, or private service URL such as `http://resumeai-ollama:11434` on Render).
+- `OLLAMA_MODEL` / `OLLAMA_TIMEOUT_SECONDS` / `OLLAMA_MAX_ATTEMPTS`: Defaults `deepseek-r1:1.5b`, `240`, `3` (live laptop demo overrides timeout/attempts to `120` / `2`).
 - `OLLAMA_THINK` / `OLLAMA_NUM_PREDICT` / `OLLAMA_KEEP_ALIVE`: Defaults `true`, `1024`, `30m`. Keep `OLLAMA_THINK=true` so reasoning tokens stay separate from recommendations.
 - `MAX_JOB_DESCRIPTION_CHARS`: Maximum JD length accepted (`10000` default).
-- `HF_HOME`: Set to `/opt/render/project/src/backend/.hf-cache` in `render.yaml` so build-time `all-MiniLM-L6-v2` weights persist at runtime.
+- `HF_HOME`: Optional Hugging Face cache path (set to `/opt/render/project/src/backend/.hf-cache` in `render.yaml` so build-time `all-MiniLM-L6-v2` weights persist at runtime).
 
-### Frontend (`resumeai-web`)
+### Frontend (`resumeai-web` / Vercel)
 - `VITE_API_URL`: Public backend base URL (baked into static JS during `npm run build`).
 - `NODE_VERSION`: `22` (required for `npm test` test runner glob support).
 
 ---
 
-## 3. Deploying with `render.yaml`
+## 4. Deploying with `render.yaml` (Optional Cloud Target)
 
 1. Verify local checks pass before pushing (`python -m pytest -q` with `backend/requirements-dev-lock.txt`, `npm test`, `npm run build`) and ensure no local `.env`, database, or PDF files are staged.
 2. Push to your Git repository, then in Render select **New -> Blueprint** and choose this repo.
@@ -62,14 +87,14 @@ curl -i https://<backend-host>/api/history   # Expect 403 when HISTORY_ENABLED=f
 
 ---
 
-## 4. Security Warnings
+## 5. Security Warnings
 
-Resolve these before opening the deployment to untrusted users:
+Resolve these before opening any deployment as a production multi-user service:
 
 1. **No Authentication on API or History:** If `HISTORY_ENABLED=true`, anyone reaching the API can list saved filenames, scores, and skills or delete records. Keep `HISTORY_ENABLED=false` until user authentication and per-user row scoping are implemented.
 2. **No Rate Limiting:** `POST /api/resumes/parse` runs CPU-heavy embeddings and serialized Ollama calls; add reverse-proxy or app-level rate limiting to prevent resource exhaustion.
-3. **Keep Ollama Private:** Ollama has no built-in authentication—host it only on Render's private network (`deploy/ollama/`) and never expose port `11434` publicly.
-4. **No Native OCR on Standard Python Runtime:** Tesseract (`TESSDATA_PREFIX`) is not included in Render's Python runtime; scanned PDFs without selectable text return HTTP `422`.
+3. **Keep Ollama Private:** Ollama has no built-in authentication—bind it locally (`127.0.0.1:11434`) or host it only on a private network (`deploy/ollama/`) and never expose port `11434` publicly.
+4. **No Native OCR on Standard Python Runtime:** Tesseract (`TESSDATA_PREFIX`) is not included in standard Render Python runtimes; scanned PDFs without selectable text return HTTP `422`.
 5. **Data Retention, Encryption & Container Tags:** Backend Python packages are pinned in [requirements-torch-cpu.txt](backend/requirements-torch-cpu.txt) and [requirements-lock.txt](backend/requirements-lock.txt), whereas [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) still uses `ollama/ollama:latest` and should be pinned before production. Local SQLite (`resumeai.db`) also lacks automatic retention expiry or application-level encryption at rest.
 
 For the full security audit, synthetic demo instructions, and mandatory vs. optional production fixes, see [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md).

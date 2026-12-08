@@ -1,8 +1,8 @@
 # AI Resume Analyzer — Technical Documentation
 
-Technical reference for **ResumeAI** (`main`), covering system architecture, core modules, matching and LLM pipelines, privacy design, verified test results, and known limitations.
+Technical reference for **ResumeAI** (`main`), covering system architecture, core backend/frontend modules, PDF extraction, hybrid scoring, requirement priority classification, LLM validation, testing, and privacy/security controls.
 
-> **Status:** Local application features, automated test suites, and live AI validation are complete. Render deployment files ([render.yaml](../render.yaml), [DEPLOYMENT.md](../DEPLOYMENT.md), [deploy/ollama/Dockerfile](../deploy/ollama/Dockerfile)) are prepared only and have not been deployed live.
+> **Current Deployment Architecture:** The production static frontend runs on **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`), calling a locally hosted **FastAPI** backend (`127.0.0.1:8000`) with MiniLM and Ollama `deepseek-r1:1.5b` on the developer's Windows laptop via the persistent `ngrok` domain `negation-cotton-drew.ngrok-free.dev`. The laptop must be awake and online for public requests to work, and `HISTORY_ENABLED=false` is enforced on demo launches. Render configs ([render.yaml](../render.yaml), [DEPLOYMENT.md](../DEPLOYMENT.md), [deploy/ollama/Dockerfile](../deploy/ollama/Dockerfile)) are **prepared only and not deployed live**.
 
 ---
 
@@ -12,23 +12,29 @@ Technical reference for **ResumeAI** (`main`), covering system architecture, cor
 
 ```mermaid
 flowchart TD
-    U["User"] --> FE["React Frontend"]
-    FE --> API["FastAPI Backend"]
-    API --> PDF["PDF Processing"]
-    API --> JD["Skill and JD Analysis"]
-    API --> Match["Hybrid Matching"]
-    Match --> MiniLM["MiniLM"]
-    API --> LLM["Ollama DeepSeek-R1"]
-    API --> DB[("SQLite")]
+    User["User Browser"] --> Vercel["Vercel Frontend (React and Vite)"]
+    User --> LocalFE["Local Frontend (127.0.0.1:5173)"]
+    Vercel --> Ngrok["ngrok Static Domain (negation-cotton-drew.ngrok-free.dev)"]
+    LocalFE --> API["Local FastAPI Backend (127.0.0.1:8000)"]
+    Ngrok --> API
+    API --> PDF["PDF Parsing (PyMuPDF)"]
+    API --> REQ["Skills and Requirement Classifier"]
+    API --> MINILM["MiniLM Semantic Matcher"]
+    API --> LLM["Local Ollama (deepseek-r1:1.5b)"]
+    API --> DB[("Local SQLite (disabled when HISTORY_ENABLED=false)")]
 ```
 
 ### 1.2 Request Workflow (`POST /api/resumes/parse`)
 
-1. **Upload:** The user selects a PDF resume (up to `5 MB`) and an optional job description (`up to 5,000` chars in the UI; `10,000` API limit), sent via Axios with a `300s` timeout.
-2. **PDF Extraction:** FastAPI receives the multipart upload via Starlette's `UploadFile` (`SpooledTemporaryFile`, holding uploads up to `1 MB` in memory and potentially spooling larger files up to `5 MB` to a temporary OS file until closed). `resume_parser.py` reads the stream into an in-memory buffer with PyMuPDF (`fitz`), strips icon-font glyphs, cleans Unicode text, runs optional Tesseract OCR if available, and closes all handles without saving PDFs to persistent storage.
-3. **Skill and Requirement Analysis:** Normalized skill extraction matches `139` skills across `8` categories, maps related-skill evidence separately, and classifies job-description lines into mandatory or nice-to-have requirements.
-4. **Scoring and Recommendations:** `job_matcher.py` computes exact coverage, chunked `all-MiniLM-L6-v2` semantic similarity, and the weighted overall score. After redacting emails, phone numbers, URLs, and guessed first-line names, Ollama (`deepseek-r1:1.5b`) runs up to `3` validated attempts.
-5. **Results and History Persistence:** FastAPI returns scores, requirement statuses, and filtered recommendations to React. When `HISTORY_ENABLED=true`, only summary metadata (filename, timestamp, scores, skill maps, and recommendations—never PDF bytes, raw resume text, full JDs, or quoted requirement lines) is saved in SQLite (`backend/data/resumeai.db`).
+1. **Upload & Request Headers:** React sends a PDF (`<= 5 MB`) and optional job description (`up to 5,000` chars in the UI; `10,000` API cap) via Axios (`300s` timeout) with `ngrok-skip-browser-warning: true` (`allow_headers` in `CORSMiddleware`).
+2. **Transient PDF Extraction:** Starlette's `UploadFile` (`SpooledTemporaryFile`) keeps uploads `<= 1 MB` in memory and may temporarily spool `1–5 MB` uploads to an OS temp file until closed. `resume_parser.py` reads the stream into an in-memory buffer with PyMuPDF (`fitz`), strips icon-font glyphs, cleans Unicode text, runs optional Tesseract OCR if available, and closes all handles without saving PDFs to persistent storage.
+3. **Skill & Requirement Classification:** Normalized extraction matches `139` skills across `8` categories, maps related-skill evidence separately, and classifies JD lines into `mandatory`, `nice_to_have`, or `unspecified` requirements.
+4. **Scoring & LLM Recommendations:** `job_matcher.py` computes `match_score`, chunked `all-MiniLM-L6-v2` `semantic_score`, and weighted `overall_score`. After redacting emails, phone numbers, URLs, profile links, and heuristic first-line names, Ollama (`deepseek-r1:1.5b`) generates coached bullets checked by strict quality filters.
+5. **Response & Optional History:** FastAPI returns parsed text, skills, scores, reconciled requirement summaries, and recommendations. When `HISTORY_ENABLED=false` (manual demo default), `/api/history*` returns HTTP `403` and nothing is saved to SQLite.
+
+### 1.3 Manual Startup (`start_resumeai.bat`)
+
+Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running **[start_resumeai.bat](../start_resumeai.bat)** invokes [resumeai_autostart.ps1](../resumeai_autostart.ps1), which verifies or starts Ollama, FastAPI (`127.0.0.1:8000` with `HISTORY_ENABLED=false`, exact allowed origins, and optimized `OLLAMA_*` values), Vite (`127.0.0.1:5173`), and `ngrok` (`negation-cotton-drew.ngrok-free.dev`), waits for health checks without duplicate processes, and opens both local and Vercel URLs.
 
 ---
 
@@ -36,107 +42,103 @@ flowchart TD
 
 ### 2.1 Backend (`backend/app/`)
 
-| Module | File | Summary |
+| Module | File | Responsibility |
 | :--- | :--- | :--- |
-| **App & CORS** | [main.py](../backend/app/main.py) | Startup DB init, background embedding preload, strict `CORSMiddleware` (`allow_credentials=False`). |
-| **Config** | [config.py](../backend/app/config.py) | Reads `CORS_ORIGINS`, `HISTORY_ENABLED`, and `MAX_JOB_DESCRIPTION_CHARS`. |
-| **Health** | [health.py](../backend/app/routes/health.py) | Lightweight `GET /` and `GET /api/health` liveness checks. |
-| **Resume Route** | [resumes.py](../backend/app/routes/resumes.py) | Handles `POST /api/resumes/parse`, request deduplication (`_inflight_analyses`), and 10-min cache (`_analysis_cache`, max `8` items). |
-| **History Routes** | [history.py](../backend/app/routes/history.py) | `GET /api/history`, `/insights`, `/{id}`, and `DELETE /{id}` (returns `403` if `HISTORY_ENABLED=false`). |
-| **SQLite Storage** | [history_db.py](../backend/app/database/history_db.py) | Built-in `sqlite3` persistence with parameterized queries and insights aggregation. |
-| **PDF Parser** | [resume_parser.py](../backend/app/services/resume_parser.py) | Validates `.pdf` signature and size, removes icon glyphs, normalizes Unicode, optional `get_textpage_ocr`. |
-| **Skill Extractor** | [skill_extractor.py](../backend/app/services/skill_extractor.py) | Compiled boundary regexes matching `139` skills across `8` ordered categories (including Design & UX). |
+| **App & CORS** | [main.py](../backend/app/main.py) | Lifespan startup logging (`resumeai.startup`), DB init guard, background MiniLM preload, exact-origin `CORSMiddleware` allowing `Accept`, `Content-Type`, and `ngrok-skip-browser-warning`. |
+| **Config** | [config.py](../backend/app/config.py) | Reads `CORS_ORIGINS` (or fallback `FRONTEND_ORIGIN`), `HISTORY_ENABLED`, and `MAX_JOB_DESCRIPTION_CHARS`. |
+| **Health** | [health.py](../backend/app/routes/health.py) | `GET /` and `GET /api/health` liveness checks. |
+| **Resume Route** | [resumes.py](../backend/app/routes/resumes.py) | `POST /api/resumes/parse`, request deduplication (`_inflight_analyses`), and 10-min in-memory cache (`_analysis_cache`, max `8` entries). |
+| **History Routes** | [history.py](../backend/app/routes/history.py) | `GET /api/history`, `/insights`, `/{id}`, and `DELETE /{id}` (`403` when `HISTORY_ENABLED=false`). |
+| **SQLite Storage** | [history_db.py](../backend/app/database/history_db.py) | Built-in `sqlite3` persistence with parameterized queries and Career Insights aggregation. |
+| **PDF Parser** | [resume_parser.py](../backend/app/services/resume_parser.py) | Validates `.pdf` suffix, `5 MB` cap (`413`), `%PDF-` header (`400`), encryption (`422`), strips icon glyphs, normalizes Unicode, optional OCR fallback. |
+| **Skill Extractor** | [skill_extractor.py](../backend/app/services/skill_extractor.py) | Compiled boundary regexes matching `139` skills across `8` categories (including `23` Design & UX skills). |
 | **Related Evidence** | [related_skills.py](../backend/app/services/related_skills.py) | Maps missing job skills to adjacent resume evidence without altering `match_score`. |
-| **Requirements** | [requirement_extractor.py](../backend/app/services/requirement_extractor.py) | Extracts priority, skills, years, portfolio, degree, `9` soft skills, `9` domains, and assessment tier. |
-| **Job Matcher** | [job_matcher.py](../backend/app/services/job_matcher.py) | Lazy-loads `all-MiniLM-L6-v2` (local cache first), chunks text (`160` words, `30` overlap), computes scores. |
-| **Privacy Filter** | [privacy.py](../backend/app/utils/privacy.py) | Masks emails, phone numbers, and profile/web URLs before LLM prompts. |
-| **LLM Client** | [recommendation_service.py](../backend/app/services/recommendation_service.py) | Serialized Ollama calls (`_ollama_lock`), up to `3` attempts (`240s` budget), strict output filtering. |
+| **Requirements** | [requirement_extractor.py](../backend/app/services/requirement_extractor.py) | Classifies headings and lines into `mandatory`, `nice_to_have`, and `unspecified` priorities across skills, years, portfolio, degree, `9` soft skills, `9` domains, and reconciles line vs. item counts. |
+| **Job Matcher** | [job_matcher.py](../backend/app/services/job_matcher.py) | Lazy-loads `all-MiniLM-L6-v2`, chunks text (`160` words, `30` overlap), computes cosine similarity and hybrid score. |
+| **Privacy Filter** | [privacy.py](../backend/app/utils/privacy.py) | Masks emails, phone numbers, profile links, and URLs prior to LLM prompts. |
+| **LLM Client** | [recommendation_service.py](../backend/app/services/recommendation_service.py) | Serialized Ollama requests (`_ollama_lock`), prompt builder, reasoning/format parser, and validation filters. |
 
 ### 2.2 Frontend (`frontend/src/`)
 
-| Module | File | Summary |
+| Module | File | Responsibility |
 | :--- | :--- | :--- |
 | **Shell & Bundling** | [App.jsx](../frontend/src/App.jsx), [vite.config.js](../frontend/vite.config.js) | Sidebar routing with `React.lazy` views and split `react` / `charts` vendor chunks. |
-| **Analysis Input** | [Dashboard.jsx](../frontend/src/pages/Dashboard.jsx), [ResumeUpload.jsx](../frontend/src/components/ResumeUpload.jsx) | Drag-and-drop PDF picker, JD editor (`5,000` char cap), sample JD, `AbortController`. |
-| **Results View** | [AnalysisDashboard.jsx](../frontend/src/components/AnalysisDashboard.jsx) | KPI cards, Recharts charts, requirement breakdown, LLM advice, masked text toggle. |
-| **History & Insights** | [HistoryPage.jsx](../frontend/src/pages/HistoryPage.jsx), [CareerInsights.jsx](../frontend/src/pages/CareerInsights.jsx) | Saved analysis browser, record drill-down/delete, and longitudinal score trends. |
-| **API & Helpers** | [api.js](../frontend/src/services/api.js), [analysisSummary.js](../frontend/src/utils/analysisSummary.js) | Axios client (`300s` timeout), request deduplication, view models, and `redactContactInfo`. |
+| **Analysis Input** | [Dashboard.jsx](../frontend/src/pages/Dashboard.jsx), [ResumeUpload.jsx](../frontend/src/components/ResumeUpload.jsx) | Drag-and-drop PDF picker, JD input (`5,000` char cap), sample Product Designer JD, `AbortController`. |
+| **Results View** | [AnalysisDashboard.jsx](../frontend/src/components/AnalysisDashboard.jsx) | KPI cards, Recharts charts, reconciled requirement badges & columns, LLM advice, masked text toggle. |
+| **History & Insights** | [HistoryPage.jsx](../frontend/src/pages/HistoryPage.jsx), [CareerInsights.jsx](../frontend/src/pages/CareerInsights.jsx) | Saved analysis list and score trend dashboard (available only when `HISTORY_ENABLED=true`). |
+| **API & Helpers** | [api.js](../frontend/src/services/api.js), [analysisSummary.js](../frontend/src/utils/analysisSummary.js) | Axios client (`300s` timeout, `ngrok-skip-browser-warning: true` header), requirement/summary view models, `redactContactInfo`. |
 
 ---
 
-## 3. Scoring & AI Methodology
+## 3. Scoring, Requirement Classification & AI Methodology
 
-1. **Exact Skill Match:**
+> **Score Interpretation:** All ResumeAI scores are **project-specific text- and skill-matching indicators** comparing a single resume against a pasted job description. They are **not** probabilities of getting hired and do not reflect holistic human evaluation.
+
+### 3.1 Exact Skill Match & Semantic Similarity
+1. **Exact Skill Match (`match_score`):**
    `match_score = matched unique recognized job skills / total unique recognized job skills × 100`
-   - Returns `null` when zero catalog skills appear in the job description; fewer than `3` job skills triggers a low-confidence warning.
-
-2. **Semantic Similarity (`sentence-transformers/all-MiniLM-L6-v2`):**
-   - Documents over `160` words are split into `160`-word chunks (`30`-word overlap).
+   - Returns `null` when zero catalog skills are found in the JD; `< 3` recognized job skills triggers a low-confidence notice.
+2. **Semantic Similarity (`semantic_score`, `all-MiniLM-L6-v2`):**
+   - Texts over `160` words are split into `160`-word chunks with `30`-word overlap.
    - Chunk embeddings are L2-normalized and mean-pooled per document; cosine similarity is clamped to `[0.0, 1.0]` and scaled to `0–100`.
-
-3. **Weighted Overall Score:**
+3. **Hybrid Overall Score (`overall_score`):**
    `overall_score = 0.4 × match_score + 0.6 × semantic_score`
-   - Returns `null` when either `match_score` or `semantic_score` is unavailable.
+   - Returns `null` if either `match_score` or `semantic_score` is unavailable.
 
-4. **LLM Recommendations (`deepseek-r1:1.5b`):**
-   - Uses `num_ctx=4096`, `num_predict=1024`, `think=True`, `keep_alive="30m"`, and temperatures `0.3 / 0.5 / 0.7` across up to `3` attempts.
-   - Quality filters keep `1–3` items (`1–2` sentences, up to `40` words each) and drop unclosed `<think>` blocks, third-person references, guessed candidate names, invented numbers, copied lines, missing-skill claims, off-target skills, and duplicates—never substituting fake templates.
+### 3.2 Requirement Priority Classification & Count Reconciliation
+- **Three Priorities:**
+  - **`mandatory` (*Must-have*):** Requirements under `Required Skills`, `Must-have Skills`, `Essential Skills`, `Requirements`, `Qualifications`, `What we're looking for`, `What you'll do`, or lines with explicit mandatory wording (`must`, `required`, `mandatory`, `essential`, `minimum`).
+  - **`nice_to_have` (*Nice-to-have*):** Requirements under `Preferred Skills`, `Nice-to-have Skills`, `Optional Skills`, `Bonus Skills`, `Good to have`, `Extra credit`, `Desirable`, parenthetical qualifiers such as `(Preferred)` / `(Optional)`, or lines with plus/preferred cues. Preserved across multiline bullet lists and non-priority sub-labels.
+  - **`unspecified` (*Priority not specified*):** Requirements under neutral headings (`Skills`, `Technical Skills`) or untitled prose without priority cues—never silently forced into `mandatory`. Priority deduplication resolves `mandatory > nice_to_have > unspecified`.
+- **Reconciled Line vs. Requirement Counts:**
+  - Section headings are excluded from `line_count` and `unrecognized_lines`.
+  - Line invariants: `recognized_line_count + len(unrecognized_lines) == line_count`.
+  - Requirement invariants: `summary.mandatory.total + summary.nice_to_have.total + summary.unspecified.total == summary.total.total == len(items)`, with `met + missing + unverified == total`.
+  - A single recognized JD line (e.g., `"Python, Java, and SQL"`) can yield multiple requirements, and repeated skills across lines deduplicate into one item—which is why both checked requirements and recognized lines are displayed together on the dashboard. Unrecognized lines are excluded from all scoring and reported explicitly.
+
+### 3.3 DeepSeek-R1 (`1.5B`) Recommendation Generation & Validation
+- **Runtime Tuning:** Code defaults are `num_ctx=4096`, `num_predict=1024`, `think=True`, `keep_alive="30m"`, `max_attempts=3`, `timeout=240s`. Manual/demo scripts (`start_resumeai.bat`, `start_public_demo.bat`) configure `OLLAMA_THINK=true`, `OLLAMA_MAX_ATTEMPTS=2`, `OLLAMA_NUM_PREDICT=1024`, `OLLAMA_TIMEOUT_SECONDS=120`.
+- **Output Parsing & Guardrails:** Strips closed and unclosed `<think>` / `<thinking>` tags, Markdown code fences, bold list prefixes (`**1.**`, `(1)`), and section labels; normalizes missing trailing periods only on finished non-truncated sentences (`>= 20` chars, `>= 5` words, no dangling connectors). Filters out fragments, prompt echoes, third-person wording/names, missing-skill claims, invented numbers not in the resume, ungrounded/off-target lines, and duplicates.
+- **Honest Partial Results:** If `1` or `2` bullets pass, they are returned with an explanation of discarded lines—nothing is fabricated. Because the `1.5B` model runs locally, inference can take ~30–120s across attempts or return `incomplete` when strict filters drop candidate bullets.
 
 ---
 
-## 4. Privacy & Security Controls
+## 4. API Endpoints
 
-- **Temporary Processing vs. Persistent Storage:** Starlette's `SpooledTemporaryFile` keeps multipart uploads in memory up to `1 MB` and may temporarily spool larger uploads (up to `5 MB`) to an OS temp file while parsing the request; `resume_parser.py` reads the stream into an in-memory PyMuPDF buffer and closes all handles on completion without saving uploaded PDFs to persistent application disk or SQLite.
-- **Minimal SQLite Schema:** `analysis_history` stores only `id`, `created_at`, `filename`, page/char counts, categorized skill maps, scores, and recommendations—never PDFs, `extracted_text`, `job_description`, or JD-quoting `requirements`.
-- **Contact Masking:** `redact_contact_info()` and `candidate_name_tokens()` strip personal identifiers before LLM prompts; the frontend preview masks contact details by default.
+| Method & Path | Summary |
+| :--- | :--- |
+| `GET /` | Simple service status message |
+| `GET /api/health` | JSON health payload (`status`, `application`, `version`) |
+| `POST /api/resumes/parse` | Multipart `file` (`.pdf`, `<= 5 MB`) + optional `job_description` (`<= 10,000` chars) |
+| `GET /api/history` | Saved analysis summaries (`403` when `HISTORY_ENABLED=false`) |
+| `GET /api/history/{analysis_id}` | Single saved summary without PDF/text/JD (`403` when disabled) |
+| `DELETE /api/history/{analysis_id}` | Deletes a saved record (`403` when disabled) |
+| `GET /api/history/insights` | Aggregated scores, categories, recurring gaps, and trends (`403` when disabled) |
 
 ---
 
-## 5. Verification & Test Results
+## 5. Privacy & Security Controls
 
-### 5.1 Automated Offline Suites (`main`)
+- **Transient Uploads vs. Persistent Disk:** Starlette's `SpooledTemporaryFile` (`1 MB` threshold) may briefly spool `1–5 MB` uploads to an OS temp file until closed, but `PyMuPDF` reads streams in memory and application code never writes uploaded PDFs to persistent disk or SQLite.
+- **SQLite Scope (`HISTORY_ENABLED`):** Stored metadata excludes PDF bytes, `extracted_text`, `job_description`, and `_NOT_SAVED_TO_HISTORY` (`requirements`). Public/demo launches enforce `HISTORY_ENABLED=false` because `/api/history*` has no authentication.
+- **Contact Masking & Demo Posture:** `redact_contact_info()` and `candidate_name_tokens()` strip personal identifiers before LLM prompts. API authentication and rate limiting are not yet implemented ([SECURE_DEMO_PLAN.md](SECURE_DEMO_PLAN.md)).
 
-| Check | Command | Result | Scope |
+---
+
+## 6. Verification & Test Results
+
+| Check | Command | Latest Result | Scope |
 | :--- | :--- | :--- | :--- |
-| **Backend Tests** | `.\venv\Scripts\python.exe -m pytest -q` | **170 passed, 1 skipped** (`26.22s`) | Parsing, skills, matching, requirements, LLM filters, history privacy, deployment config ([conftest.py](../backend/tests/conftest.py)). |
-| **Real-PDF Icon Test** | `RESUMEAI_LOCAL_RESUME` set -> `pytest tests\test_pdf_icon_glyphs.py -v` | **5 passed** (`0.86s`) | Verified `4,221`-char real PDF parsed with `warnings=[]` and zero icon glyphs. |
-| **Frontend Tests** | `npm test` | **34 passed** (`1.00s`) | View models, coverage rules, redaction, insights, timeouts, bundle splits ([frontend/tests/](../frontend/tests/analysisSummary.test.mjs)). |
-| **Frontend Build** | `npm run build` | **Passed** (`16.89s`) | `2060` modules built (`index`: `87.61 kB`, `react`: `145.36 kB`, `charts`: `432.77 kB`). |
-
-<details>
-<summary>Backend Test Files (10 modules under backend/tests/)</summary>
-
-- [test_resume_parser.py](../backend/tests/test_resume_parser.py) & [test_pdf_icon_glyphs.py](../backend/tests/test_pdf_icon_glyphs.py)
-- [test_skill_extractor.py](../backend/tests/test_skill_extractor.py) & [test_job_matcher.py](../backend/tests/test_job_matcher.py)
-- [test_requirements.py](../backend/tests/test_requirements.py) & [test_role_relevance.py](../backend/tests/test_role_relevance.py)
-- [test_quality_fixes.py](../backend/tests/test_quality_fixes.py) & [test_recommendation_service.py](../backend/tests/test_recommendation_service.py)
-- [test_history.py](../backend/tests/test_history.py) & [test_deployment_config.py](../backend/tests/test_deployment_config.py)
-
-</details>
-
-### 5.2 Live Integration Validation (`all-MiniLM-L6-v2` + Ollama `deepseek-r1:1.5b`)
-
-Tested on an isolated Uvicorn port with a temporary SQLite DB and a `1`-page resume (`17` skills detected; personal identifiers redacted):
-
-| Job Description | Exact Match | Semantic | Overall | Requirement Coverage | LLM Time / Attempts | Wall Time |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Product Designer** *(cold MiniLM)* | `22.2%` (`2/9`) | `37.5%` | `31.4%` | `partial` (`11/12` lines) | `184.74s` (`3` attempts) | `229.32s` |
-| **Machine Learning Engineer** | `35.3%` (`6/17`) | `51.5%` | `45.0%` | `partial` (`9/9` lines) | `59.44s` (`1` attempt) | `62.01s` |
-| **Python Developer** | `50.0%` (`8/16`) | `55.7%` | `53.4%` | `partial` (`9/9` lines) | `205.22s` (`3` attempts) | `207.04s` |
-
-Privacy verification confirmed `0` raw emails remaining, `0` name leaks across all `9` recommendations, zero leaked PDF/JD/email bytes in SQLite, and clean deletion via `DELETE /api/history/{id}`.
+| **Backend Tests** | `.\venv\Scripts\python.exe -m pytest -q` (in `backend/`) | **187 passed, 1 skipped** (`16.70s`) | PDF parsing, `139` skills, MiniLM/matching, priority extraction & intern JD counts, LLM filters, history privacy, CORS & launcher config ([conftest.py](../backend/tests/conftest.py)). |
+| **Frontend Tests** | `npm test` (in `frontend/`) | **35 passed, 0 failed** (`1.68s`) | Summary models, requirement totals & `unspecified` priority, redaction, insights, `ngrok-skip-browser-warning` header, bundle split ([analysisSummary.test.mjs](../frontend/tests/analysisSummary.test.mjs)). |
+| **Frontend Build** | `npm run build` (in `frontend/`) | **Passed** (`12.43s`) | `2060` modules built with code-split vendor chunks. |
+| **GitHub Actions CI** | `.github/workflows/ci.yml` (`ubuntu-24.04`, Node `22`) | **Passed** (`d9258f8`) | Run `48030307563` completed with `conclusion: success`. |
 
 ---
 
-## 6. Known Limitations & Planned Work
+## 7. Known Limitations & Planned Work
 
-### Limitations
-- **Small-Model Quality (`deepseek-r1:1.5b`):** Strict filters can return fewer than `3` recommendations (or `incomplete`), and rare phrasing edge cases can still occur (such as advising to learn an existing matched skill or saying *"leverage your experience"* on missing tools).
-- **Rule & Heuristic Bounds:** Extraction covers `139` catalog skills, `9` soft skills, `9` domains, experience years, degree, and portfolio rules; standalone JD role headers can return `role_title=None`, and candidate-name detection checks only `2–4` capitalized words on the first line.
-- **CPU Latency & Process Scope:** Serialized Ollama retries (`_ollama_lock`) reached `207–229s` on 3-attempt CPU runs; `_analysis_cache` and `_inflight_analyses` are single-process in-memory stores.
-- **Deployment Readiness Gaps:** No user authentication, API rate limiting, SQLite retention expiry, or encryption at rest; Python dependencies are locked (`requirements-torch-cpu.txt`, `requirements-lock.txt`, `requirements-dev-lock.txt`), while native Render Python lacks Tesseract OCR (`HTTP 422` on image-only PDFs).
-
-### Planned Improvements
-- Add user authentication, per-user history scoping, retention limits, and API rate limiting before public history enablement.
-- Execute live Render staging deployment ([DEPLOYMENT.md](../DEPLOYMENT.md)).
-- Add ATS formatting checks and chunk-level explainable semantic highlights.
+- **Public Demo Dependency:** Public access via Vercel + `ngrok` (`negation-cotton-drew.ngrok-free.dev`) requires the developer's Windows laptop to stay on, awake, and online. Render configuration ([render.yaml](../render.yaml)) is prepared but not deployed.
+- **Security Readiness:** No user authentication, per-user history scoping, API rate limiting, response `Cache-Control: no-store` headers, or SQLite retention TTL yet.
+- **Small-Model & OCR Limits:** Local `deepseek-r1:1.5b` inference may return fewer than `3` bullets or `incomplete` on strict filter checks; image-only PDFs require local Tesseract OCR (`HTTP 422` otherwise).
+- **Planned:** Add authentication, rate limiting, `owner_id` DB isolation, retention expiry, and optional Render staging deployment ([DEPLOYMENT.md](../DEPLOYMENT.md)).
