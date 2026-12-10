@@ -4,16 +4,20 @@ import hashlib
 import logging
 import time
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.config import history_enabled, max_job_description_chars
 from app.database import HistoryDatabaseError, save_analysis_record
+from app.services.auth_service import get_optional_current_user
 from app.services.job_matcher import match_resume_to_job
 from app.services.recommendation_service import RecommendationResult, generate_recommendations
 from app.services.resume_parser import ResumeParseError, parse_resume_pdf
 from app.services.skill_extractor import extract_skills
+from app.utils.rate_limit import enforce_rate_limit
 
 logger = logging.getLogger("resumeai.timing")
 
@@ -69,9 +73,15 @@ def reset_analysis_cache() -> None:
     _inflight_analyses.clear()
 
 
-def _build_analysis_key(extracted_text: str, job_description: str | None) -> str:
+def _build_analysis_key(
+    extracted_text: str,
+    job_description: str | None,
+    user_id: str | None = None,
+) -> str:
     normalized_jd = (job_description or "").strip()
     digest = hashlib.sha256()
+    digest.update((user_id or "").encode("utf-8", errors="ignore"))
+    digest.update(b"\x00")
     digest.update(extracted_text.encode("utf-8", errors="ignore"))
     digest.update(b"\x00")
     digest.update(normalized_jd.encode("utf-8", errors="ignore"))
@@ -126,18 +136,27 @@ async def _run_ai_pipeline(
         llm_elapsed = 0.0
     else:
         llm_start = time.perf_counter()
-        llm_result = await run_in_threadpool(
-            generate_recommendations,
-            resume_text=extracted_text,
-            job_description=job_description,
-            matched_skills=job_match.matched_skills,
-            missing_skills=job_match.missing_skills,
-            match_score=job_match.match_score,
-            semantic_score=job_match.semantic_score,
-            overall_score=job_match.overall_score,
-            related_skills=job_match.related_skills,
-            requirements=job_match.requirements,
-        )
+        try:
+            llm_result = await run_in_threadpool(
+                generate_recommendations,
+                resume_text=extracted_text,
+                job_description=job_description,
+                matched_skills=job_match.matched_skills,
+                missing_skills=job_match.missing_skills,
+                match_score=job_match.match_score,
+                semantic_score=job_match.semantic_score,
+                overall_score=job_match.overall_score,
+                related_skills=job_match.related_skills,
+                requirements=job_match.requirements,
+            )
+        except Exception as exc:
+            logger.warning("Unexpected LLM recommendation failure: %s", exc)
+            llm_result = RecommendationResult(
+                recommendations=[],
+                available=False,
+                status="unavailable",
+                message="AI recommendations are temporarily unavailable.",
+            )
         llm_elapsed = time.perf_counter() - llm_start
 
     logger.info(
@@ -180,8 +199,11 @@ async def parse_resume(
     request: Request,
     file: UploadFile = File(...),
     job_description: str | None = Form(default=None),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
 ) -> ResumeParseResponse:
     total_start = time.perf_counter()
+    user_id = current_user["id"] if current_user is not None else None
+    enforce_rate_limit(request, scope="parse", user_id=user_id)
     max_jd_chars = max_job_description_chars()
     if job_description is not None and len(job_description) > max_jd_chars:
         await file.close()
@@ -200,7 +222,7 @@ async def parse_resume(
             parsed.character_count,
         )
 
-        cache_key = _build_analysis_key(parsed.extracted_text, job_description)
+        cache_key = _build_analysis_key(parsed.extracted_text, job_description, user_id=user_id)
         cached = _get_cached_analysis(cache_key)
         if cached is not None:
             logger.info(
@@ -217,12 +239,13 @@ async def parse_resume(
             _inflight_analyses[cache_key] = future
             try:
                 analysis = await _run_ai_pipeline(parsed.extracted_text, job_description, request)
-                if not history_enabled():
+                if not history_enabled() or user_id is None:
                     analysis = {**analysis, "analysis_id": None, "created_at": None}
                 else:
                     try:
                         saved_meta = await run_in_threadpool(
                             save_analysis_record,
+                            user_id=user_id,
                             filename=parsed.filename,
                             total_pages=parsed.total_pages,
                             character_count=parsed.character_count,
@@ -233,9 +256,11 @@ async def parse_resume(
                         logger.warning("Skipping history persistence due to database error: %s", exc)
                         analysis = {**analysis, "analysis_id": None, "created_at": None}
 
-                # Cache completed runs (skip caching transient LLM timeouts/unavailable runs so a manual retry can succeed).
+                # Cache completed runs (skip caching transient LLM timeouts/unavailable runs or failed DB saves).
                 has_jd = bool(job_description and job_description.strip())
-                if not has_jd or analysis["recommendations_status"] in ("available", "skipped"):
+                should_persist = history_enabled() and user_id is not None
+                history_ok = (not should_persist) or (analysis.get("analysis_id") is not None)
+                if history_ok and (not has_jd or analysis["recommendations_status"] in ("available", "skipped")):
                     _store_cached_analysis(cache_key, analysis)
                 future.set_result(analysis)
             except Exception as exc:

@@ -1,20 +1,57 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import logging
 import os
 from pathlib import Path
+import posixpath
+import re
 import sqlite3
-from typing import Any
+import threading
+from typing import Any, Iterator
 import uuid
+
+from app.config import get_database_url, history_enabled, is_production_env
 
 logger = logging.getLogger("resumeai.database")
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = BACKEND_DIR / "data" / "resumeai.db"
 
-CREATE_ANALYSIS_HISTORY_TABLE_SQL = """
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+_POSTGRES_SCHEMA_LOCK = threading.Lock()
+_POSTGRES_INITIALIZED_URLS: set[str] = set()
+
+_SQLITE_USERS_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    full_name TEXT,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""
+
+_POSTGRES_USERS_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    full_name TEXT,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""
+
+CREATE_USERS_EMAIL_INDEX_SQL = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+ON users (email)
+"""
+
+_SQLITE_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS analysis_history (
     id TEXT PRIMARY KEY,
+    user_id TEXT,
     created_at TEXT NOT NULL,
     filename TEXT NOT NULL,
     total_pages INTEGER NOT NULL DEFAULT 0,
@@ -40,100 +77,80 @@ CREATE TABLE IF NOT EXISTS analysis_history (
 )
 """
 
+_POSTGRES_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS analysis_history (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    created_at TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    total_pages INTEGER NOT NULL DEFAULT 0,
+    character_count INTEGER NOT NULL DEFAULT 0,
+    skills_json TEXT NOT NULL DEFAULT '{}',
+    skill_count INTEGER NOT NULL DEFAULT 0,
+    match_score DOUBLE PRECISION,
+    semantic_score DOUBLE PRECISION,
+    overall_score DOUBLE PRECISION,
+    semantic_status TEXT NOT NULL DEFAULT 'skipped',
+    matched_skills_json TEXT NOT NULL DEFAULT '{}',
+    missing_skills_json TEXT NOT NULL DEFAULT '{}',
+    job_skills_json TEXT NOT NULL DEFAULT '{}',
+    matched_skill_count INTEGER NOT NULL DEFAULT 0,
+    missing_skill_count INTEGER NOT NULL DEFAULT 0,
+    job_skill_count INTEGER NOT NULL DEFAULT 0,
+    related_skills_json TEXT NOT NULL DEFAULT '{}',
+    recommendations_json TEXT NOT NULL DEFAULT '[]',
+    recommendations_available INTEGER NOT NULL DEFAULT 0,
+    recommendations_status TEXT NOT NULL DEFAULT 'skipped',
+    recommendations_message TEXT,
+    recommendation_model TEXT
+)
+"""
+
 CREATE_CREATED_AT_INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_analysis_history_created_at
 ON analysis_history (created_at DESC)
 """
 
-INSERT_ANALYSIS_SQL = """
-INSERT INTO analysis_history (
-    id,
-    created_at,
-    filename,
-    total_pages,
-    character_count,
-    skills_json,
-    skill_count,
-    match_score,
-    semantic_score,
-    overall_score,
-    semantic_status,
-    matched_skills_json,
-    missing_skills_json,
-    job_skills_json,
-    matched_skill_count,
-    missing_skill_count,
-    job_skill_count,
-    related_skills_json,
-    recommendations_json,
-    recommendations_available,
-    recommendations_status,
-    recommendations_message,
-    recommendation_model
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+CREATE_USER_CREATED_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_analysis_history_user_created
+ON analysis_history (user_id, created_at DESC)
 """
 
-LIST_ANALYSIS_SQL = """
-SELECT
-    id,
-    created_at,
-    filename,
-    total_pages,
-    character_count,
-    skill_count,
-    match_score,
-    semantic_score,
-    overall_score,
-    semantic_status,
-    matched_skills_json,
-    missing_skills_json,
-    matched_skill_count,
-    missing_skill_count,
-    job_skill_count,
-    recommendations_json,
-    recommendations_available,
-    recommendations_status
-FROM analysis_history
-ORDER BY created_at DESC, rowid DESC
-LIMIT ? OFFSET ?
-"""
+_INSERT_COLUMNS = (
+    "id, user_id, created_at, filename, total_pages, character_count, skills_json, skill_count, "
+    "match_score, semantic_score, overall_score, semantic_status, matched_skills_json, "
+    "missing_skills_json, job_skills_json, matched_skill_count, missing_skill_count, "
+    "job_skill_count, related_skills_json, recommendations_json, recommendations_available, "
+    "recommendations_status, recommendations_message, recommendation_model"
+)
 
-COUNT_ANALYSIS_SQL = "SELECT COUNT(*) FROM analysis_history"
+_LIST_COLUMNS = (
+    "id, created_at, filename, total_pages, character_count, skill_count, match_score, "
+    "semantic_score, overall_score, semantic_status, matched_skills_json, missing_skills_json, "
+    "matched_skill_count, missing_skill_count, job_skill_count, recommendations_json, "
+    "recommendations_available, recommendations_status"
+)
 
-GET_ANALYSIS_BY_ID_SQL = """
-SELECT
-    id,
-    created_at,
-    filename,
-    total_pages,
-    character_count,
-    skills_json,
-    skill_count,
-    match_score,
-    semantic_score,
-    overall_score,
-    semantic_status,
-    matched_skills_json,
-    missing_skills_json,
-    job_skills_json,
-    matched_skill_count,
-    missing_skill_count,
-    job_skill_count,
-    related_skills_json,
-    recommendations_json,
-    recommendations_available,
-    recommendations_status,
-    recommendations_message,
-    recommendation_model
-FROM analysis_history
-WHERE id = ?
-"""
+_DETAIL_COLUMNS = _INSERT_COLUMNS
 
-DELETE_ANALYSIS_BY_ID_SQL = "DELETE FROM analysis_history WHERE id = ?"
+_INSIGHTS_COLUMNS = (
+    "created_at, match_score, semantic_score, overall_score, skills_json, matched_skills_json, "
+    "missing_skills_json, job_skills_json, matched_skill_count, job_skill_count"
+)
+
+# Columns added after the first release; created on older databases without touching existing rows.
+_MIGRATION_COLUMNS = {
+    "related_skills_json": "TEXT NOT NULL DEFAULT '{}'",
+    "user_id": "TEXT",
+}
 
 
 class HistoryDatabaseError(RuntimeError):
-    """Raised when SQLite persistence or retrieval fails."""
+    """Raised when database persistence or retrieval fails."""
+
+
+class UserAlreadyExistsError(ValueError):
+    """Raised when attempting to register an email address that already exists."""
 
 
 def get_db_path() -> Path:
@@ -144,16 +161,44 @@ def get_db_path() -> Path:
     return DEFAULT_DB_PATH
 
 
-def _connect(db_path: Path | None = None) -> sqlite3.Connection:
-    resolved_path = db_path or get_db_path()
+def _resolve_target(db_path: Path | None = None) -> tuple[str, Path | str]:
+    """Return ('sqlite', Path) or ('postgresql', database_url)."""
+    if db_path is not None:
+        return "sqlite", db_path
+    database_url = get_database_url()
+    if database_url:
+        if not database_url.startswith("postgresql://"):
+            logger.error("Unsupported DATABASE_URL scheme; expected postgresql:// or postgres://.")
+            raise HistoryDatabaseError("Unsupported DATABASE_URL scheme; expected PostgreSQL connection URL.")
+        return "postgresql", database_url
+    return "sqlite", get_db_path()
+
+
+def get_database_backend(db_path: Path | None = None) -> str:
+    """Return the active database backend name ('postgresql' or 'sqlite') without exposing credentials."""
     try:
-        resolved_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(resolved_path, timeout=10.0)
-        connection.row_factory = sqlite3.Row
-        return connection
-    except (OSError, sqlite3.Error) as exc:
-        logger.error("Failed to open SQLite database at %s: %s", resolved_path, exc)
-        raise HistoryDatabaseError("Unable to open analysis history database.") from exc
+        backend, _ = _resolve_target(db_path)
+        return backend
+    except HistoryDatabaseError:
+        return "postgresql" if get_database_url() else "sqlite"
+
+
+def is_persistent_database_configured(db_path: Path | None = None) -> bool:
+    """True when production persistence does not rely on a container-ephemeral SQLite path."""
+    if db_path is not None:
+        return True
+    if get_database_url():
+        return True
+    if not is_production_env():
+        return True
+    return bool(os.getenv("RESUMEAI_DB_PATH", "").strip())
+
+
+def _sanitize_filename(filename: str | None) -> str:
+    raw = (filename or "resume.pdf").replace("\\", "/")
+    base = posixpath.basename(raw)
+    cleaned = _CONTROL_CHARS_RE.sub("", base).strip()
+    return (cleaned[:255] if cleaned else "resume.pdf")
 
 
 def _loads_json(raw: str | None, default: Any) -> Any:
@@ -165,37 +210,256 @@ def _loads_json(raw: str | None, default: Any) -> Any:
         return default
 
 
-# Columns added after the first release; created on older databases without touching existing rows.
-_MIGRATION_COLUMNS = {
-    "related_skills_json": "TEXT NOT NULL DEFAULT '{}'",
-}
+def _sql_for(backend: str, template: str) -> str:
+    placeholder = "%s" if backend == "postgresql" else "?"
+    tiebreaker = "id DESC" if backend == "postgresql" else "rowid DESC"
+    return template.format(p=placeholder, tie=tiebreaker)
 
 
-def _ensure_schema(connection: sqlite3.Connection) -> None:
-    connection.execute(CREATE_ANALYSIS_HISTORY_TABLE_SQL)
+def _connect_sqlite(db_path: Path) -> sqlite3.Connection:
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(db_path, timeout=10.0)
+        connection.row_factory = sqlite3.Row
+        return connection
+    except (OSError, sqlite3.Error) as exc:
+        logger.error("Failed to open SQLite database at %s: %s", db_path, exc)
+        raise HistoryDatabaseError("Unable to open analysis history database.") from exc
+
+
+def _import_psycopg():
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        return psycopg, dict_row
+    except ImportError as exc:
+        logger.error("PostgreSQL driver (psycopg) is not installed.")
+        raise HistoryDatabaseError("PostgreSQL support requires psycopg to be installed.") from exc
+
+
+def _connect_postgres(database_url: str):
+    psycopg, dict_row = _import_psycopg()
+    try:
+        return psycopg.connect(database_url, row_factory=dict_row, connect_timeout=10)
+    except Exception as exc:
+        logger.error("Failed to connect to PostgreSQL analysis history database: %s", exc.__class__.__name__)
+        raise HistoryDatabaseError("Unable to connect to analysis history database.") from exc
+
+
+def _ensure_sqlite_schema(connection: sqlite3.Connection) -> None:
+    connection.execute(_SQLITE_USERS_TABLE_DDL)
+    connection.execute(CREATE_USERS_EMAIL_INDEX_SQL)
+    connection.execute(_SQLITE_TABLE_DDL)
     connection.execute(CREATE_CREATED_AT_INDEX_SQL)
     existing = {row[1] for row in connection.execute("PRAGMA table_info(analysis_history)")}
     for column, definition in _MIGRATION_COLUMNS.items():
         if column not in existing:
             connection.execute(f"ALTER TABLE analysis_history ADD COLUMN {column} {definition}")
+    connection.execute(CREATE_USER_CREATED_INDEX_SQL)
 
 
-def init_db(db_path: Path | None = None) -> Path:
-    """Create the database file and analysis_history table if they do not exist."""
-    resolved_path = db_path or get_db_path()
-    connection = _connect(resolved_path)
+def _ensure_postgres_schema(connection: Any, database_url: str, *, force: bool = False) -> None:
+    if not force and database_url in _POSTGRES_INITIALIZED_URLS:
+        return
+    with _POSTGRES_SCHEMA_LOCK:
+        if not force and database_url in _POSTGRES_INITIALIZED_URLS:
+            return
+        with connection.cursor() as cursor:
+            cursor.execute(_POSTGRES_USERS_TABLE_DDL)
+            cursor.execute(CREATE_USERS_EMAIL_INDEX_SQL)
+            cursor.execute(_POSTGRES_TABLE_DDL)
+            cursor.execute(CREATE_CREATED_AT_INDEX_SQL)
+            cursor.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = %s",
+                ("analysis_history",),
+            )
+            existing = {row["column_name"] for row in cursor.fetchall()}
+            for column, definition in _MIGRATION_COLUMNS.items():
+                if column not in existing:
+                    cursor.execute(
+                        f"ALTER TABLE analysis_history ADD COLUMN IF NOT EXISTS {column} {definition}"
+                    )
+            cursor.execute(CREATE_USER_CREATED_INDEX_SQL)
+        _POSTGRES_INITIALIZED_URLS.add(database_url)
+
+
+@contextmanager
+def _db_session(
+    db_path: Path | None = None,
+    *,
+    ensure_schema: bool = True,
+    force_schema: bool = False,
+) -> Iterator[tuple[str, Any]]:
+    backend, target = _resolve_target(db_path)
+    if backend == "sqlite":
+        assert isinstance(target, Path)
+        connection = _connect_sqlite(target)
+        try:
+            with connection:
+                if ensure_schema:
+                    _ensure_sqlite_schema(connection)
+                yield backend, connection
+        except sqlite3.IntegrityError as exc:
+            raise UserAlreadyExistsError("An account with this email address already exists.") from exc
+        except sqlite3.Error as exc:
+            logger.error("SQLite operation failed: %s", exc)
+            raise HistoryDatabaseError("Unable to access analysis history database.") from exc
+        finally:
+            connection.close()
+        return
+
+    assert isinstance(target, str)
+    connection = _connect_postgres(target)
     try:
         with connection:
-            _ensure_schema(connection)
-        return resolved_path
-    except sqlite3.Error as exc:
-        logger.error("Failed to initialize analysis_history schema: %s", exc)
-        raise HistoryDatabaseError("Unable to initialize analysis history schema.") from exc
+            if ensure_schema:
+                _ensure_postgres_schema(connection, target, force=force_schema)
+            yield backend, connection
+    except UserAlreadyExistsError:
+        raise
+    except HistoryDatabaseError:
+        raise
+    except Exception as exc:
+        if exc.__class__.__name__ in {"UniqueViolation", "IntegrityError"} or "unique" in str(exc).lower():
+            raise UserAlreadyExistsError("An account with this email address already exists.") from exc
+        _POSTGRES_INITIALIZED_URLS.discard(target)
+        logger.error("PostgreSQL operation failed: %s", exc.__class__.__name__)
+        raise HistoryDatabaseError("Unable to access analysis history database.") from exc
     finally:
         connection.close()
 
 
-def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
+def _execute_query(connection: Any, backend: str, sql: str, params: tuple[Any, ...] = ()):
+    if backend == "postgresql":
+        cursor = connection.cursor()
+        cursor.execute(sql, params)
+        return cursor
+    return connection.execute(sql, params)
+
+
+def init_db(db_path: Path | None = None) -> Path | str:
+    """Create the analysis_history table and run non-destructive migrations if needed."""
+    backend, target = _resolve_target(db_path)
+    with _db_session(db_path, ensure_schema=True, force_schema=True):
+        pass
+    return target if backend == "sqlite" else "postgresql"
+
+
+def check_database_health(db_path: Path | None = None) -> dict[str, Any]:
+    """Return non-secret database readiness metadata for /api/health without raising."""
+    backend = get_database_backend(db_path)
+    persistent = is_persistent_database_configured(db_path)
+    if not history_enabled():
+        return {
+            "status": "disabled",
+            "backend": backend,
+            "persistent": persistent,
+        }
+    try:
+        with _db_session(db_path, ensure_schema=True) as (resolved_backend, connection):
+            cursor = _execute_query(connection, resolved_backend, "SELECT 1 AS ok")
+            cursor.fetchone()
+        return {
+            "status": "connected",
+            "backend": backend,
+            "persistent": persistent,
+        }
+    except HistoryDatabaseError:
+        return {
+            "status": "error",
+            "backend": backend,
+            "persistent": persistent,
+            "error": "Database connection failed. Check DATABASE_URL or RESUMEAI_DB_PATH.",
+        }
+
+
+def _row_to_user(row: Any, *, include_password_hash: bool = False) -> dict[str, Any]:
+    data = {
+        "id": row["id"],
+        "email": row["email"],
+        "full_name": row["full_name"],
+        "created_at": row["created_at"],
+    }
+    if include_password_hash:
+        data["password_hash"] = row["password_hash"]
+    return data
+
+
+def create_user(
+    *,
+    email: str,
+    password_hash: str,
+    full_name: str | None = None,
+    user_id: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Create a new user account; raises UserAlreadyExistsError on duplicate email."""
+    record_id = user_id or str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc).isoformat()
+    cleaned_email = (email or "").strip().lower()
+    if not cleaned_email:
+        raise ValueError("email is required")
+
+    insert_template = (
+        "INSERT INTO users (id, email, full_name, password_hash, created_at) "
+        "VALUES ({p}, {p}, {p}, {p}, {p})"
+    )
+    with _db_session(db_path) as (backend, connection):
+        _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, insert_template),
+            (record_id, cleaned_email, full_name, password_hash, timestamp),
+        )
+    return {
+        "id": record_id,
+        "email": cleaned_email,
+        "full_name": full_name,
+        "created_at": timestamp,
+    }
+
+
+def get_user_by_email(
+    email: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    cleaned_email = (email or "").strip().lower()
+    if not cleaned_email:
+        return None
+    template = "SELECT id, email, full_name, password_hash, created_at FROM users WHERE email = {p}"
+    with _db_session(db_path) as (backend, connection):
+        row = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, template),
+            (cleaned_email,),
+        ).fetchone()
+        return _row_to_user(row, include_password_hash=True) if row is not None else None
+
+
+def get_user_by_id(
+    user_id: str,
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    cleaned_id = (user_id or "").strip()
+    if not cleaned_id:
+        return None
+    template = "SELECT id, email, full_name, created_at FROM users WHERE id = {p}"
+    with _db_session(db_path) as (backend, connection):
+        row = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, template),
+            (cleaned_id,),
+        ).fetchone()
+        return _row_to_user(row) if row is not None else None
+
+
+def _row_to_summary(row: Any) -> dict[str, Any]:
     recommendations = _loads_json(row["recommendations_json"], [])
     if not isinstance(recommendations, list):
         recommendations = []
@@ -228,7 +492,7 @@ def _row_to_summary(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _row_to_detail(row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_detail(row: Any) -> dict[str, Any]:
     skills = _loads_json(row["skills_json"], {})
     matched_skills = _loads_json(row["matched_skills_json"], {})
     missing_skills = _loads_json(row["missing_skills_json"], {})
@@ -239,6 +503,7 @@ def _row_to_detail(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "analysis_id": row["id"],
+        "user_id": row["user_id"],
         "created_at": row["created_at"],
         "filename": row["filename"],
         "total_pages": int(row["total_pages"] or 0),
@@ -266,6 +531,7 @@ def _row_to_detail(row: sqlite3.Row) -> dict[str, Any]:
 
 def save_analysis_record(
     *,
+    user_id: str,
     filename: str,
     total_pages: int,
     character_count: int,
@@ -291,135 +557,132 @@ def save_analysis_record(
     created_at: str | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Persist structured analysis metadata without storing raw PDF, resume text, or JD text."""
+    """Persist structured analysis metadata scoped to an authenticated user_id."""
+    cleaned_user_id = (user_id or "").strip()
+    if not cleaned_user_id:
+        raise ValueError("user_id is required when saving analysis history.")
+
     record_id = analysis_id or str(uuid.uuid4())
     timestamp = created_at or datetime.now(timezone.utc).isoformat()
-    safe_filename = os.path.basename(filename or "resume.pdf") or "resume.pdf"
+    safe_filename = _sanitize_filename(filename)
 
-    connection = _connect(db_path)
-    try:
-        with connection:
-            _ensure_schema(connection)
-            connection.execute(
-                INSERT_ANALYSIS_SQL,
-                (
-                    record_id,
-                    timestamp,
-                    safe_filename,
-                    int(total_pages or 0),
-                    int(character_count or 0),
-                    json.dumps(skills or {}),
-                    int(skill_count or 0),
-                    match_score,
-                    semantic_score,
-                    overall_score,
-                    semantic_status or "skipped",
-                    json.dumps(matched_skills or {}),
-                    json.dumps(missing_skills or {}),
-                    json.dumps(job_skills or {}),
-                    int(matched_skill_count or 0),
-                    int(missing_skill_count or 0),
-                    int(job_skill_count or 0),
-                    json.dumps(related_skills or {}),
-                    json.dumps(recommendations or []),
-                    1 if recommendations_available else 0,
-                    recommendations_status or "skipped",
-                    recommendations_message,
-                    recommendation_model,
-                ),
-            )
-        return {"analysis_id": record_id, "created_at": timestamp}
-    except sqlite3.Error as exc:
-        logger.error("Failed to save analysis record %s: %s", record_id, exc)
-        raise HistoryDatabaseError("Unable to save analysis history record.") from exc
-    finally:
-        connection.close()
+    placeholders = ", ".join(["{p}"] * 24)
+    insert_template = f"INSERT INTO analysis_history ({_INSERT_COLUMNS}) VALUES ({placeholders})"
+
+    with _db_session(db_path) as (backend, connection):
+        _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, insert_template),
+            (
+                record_id,
+                cleaned_user_id,
+                timestamp,
+                safe_filename,
+                int(total_pages or 0),
+                int(character_count or 0),
+                json.dumps(skills or {}),
+                int(skill_count or 0),
+                match_score,
+                semantic_score,
+                overall_score,
+                semantic_status or "skipped",
+                json.dumps(matched_skills or {}),
+                json.dumps(missing_skills or {}),
+                json.dumps(job_skills or {}),
+                int(matched_skill_count or 0),
+                int(missing_skill_count or 0),
+                int(job_skill_count or 0),
+                json.dumps(related_skills or {}),
+                json.dumps(recommendations or []),
+                1 if recommendations_available else 0,
+                recommendations_status or "skipped",
+                recommendations_message,
+                recommendation_model,
+            ),
+        )
+    return {"analysis_id": record_id, "created_at": timestamp}
 
 
 def list_analysis_records(
     *,
+    user_id: str,
     limit: int = 50,
     offset: int = 0,
     db_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Return paginated analysis history summaries ordered newest first along with total count."""
-    connection = _connect(db_path)
-    try:
-        with connection:
-            _ensure_schema(connection)
-        rows = connection.execute(LIST_ANALYSIS_SQL, (limit, offset)).fetchall()
-        total_row = connection.execute(COUNT_ANALYSIS_SQL).fetchone()
-        total = int(total_row[0]) if total_row else 0
+    """Return paginated analysis history summaries owned by ``user_id``, newest first."""
+    cleaned_user_id = (user_id or "").strip()
+    if not cleaned_user_id:
+        return ([], 0)
+
+    list_template = (
+        f"SELECT {_LIST_COLUMNS} FROM analysis_history "
+        "WHERE user_id = {p} "
+        "ORDER BY created_at DESC, {tie} LIMIT {p} OFFSET {p}"
+    )
+    count_template = "SELECT COUNT(*) AS total_count FROM analysis_history WHERE user_id = {p}"
+    with _db_session(db_path) as (backend, connection):
+        rows = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, list_template),
+            (cleaned_user_id, limit, offset),
+        ).fetchall()
+        total_row = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, count_template),
+            (cleaned_user_id,),
+        ).fetchone()
+        total = int(total_row["total_count"]) if total_row else 0
         return ([_row_to_summary(row) for row in rows], total)
-    except sqlite3.Error as exc:
-        logger.error("Failed to list analysis history records: %s", exc)
-        raise HistoryDatabaseError("Unable to load analysis history records.") from exc
-    finally:
-        connection.close()
 
 
 def get_analysis_record(
     analysis_id: str,
     *,
+    user_id: str,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Retrieve a single analysis history record by unique ID, or None if not found."""
+    """Retrieve a single analysis history record owned by ``user_id``, or None."""
     cleaned_id = (analysis_id or "").strip()
-    if not cleaned_id:
+    cleaned_user_id = (user_id or "").strip()
+    if not cleaned_id or not cleaned_user_id:
         return None
 
-    connection = _connect(db_path)
-    try:
-        with connection:
-            _ensure_schema(connection)
-        row = connection.execute(GET_ANALYSIS_BY_ID_SQL, (cleaned_id,)).fetchone()
+    detail_template = f"SELECT {_DETAIL_COLUMNS} FROM analysis_history WHERE id = {{p}} AND user_id = {{p}}"
+    with _db_session(db_path) as (backend, connection):
+        row = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, detail_template),
+            (cleaned_id, cleaned_user_id),
+        ).fetchone()
         return _row_to_detail(row) if row is not None else None
-    except sqlite3.Error as exc:
-        logger.error("Failed to retrieve analysis record %s: %s", cleaned_id, exc)
-        raise HistoryDatabaseError("Unable to retrieve analysis history record.") from exc
-    finally:
-        connection.close()
 
 
 def delete_analysis_record(
     analysis_id: str,
     *,
+    user_id: str,
     db_path: Path | None = None,
 ) -> bool:
-    """Delete an analysis history record by ID. Returns True if a row was deleted."""
+    """Delete an analysis history record owned by ``user_id``. Returns True if deleted."""
     cleaned_id = (analysis_id or "").strip()
-    if not cleaned_id:
+    cleaned_user_id = (user_id or "").strip()
+    if not cleaned_id or not cleaned_user_id:
         return False
 
-    connection = _connect(db_path)
-    try:
-        with connection:
-            _ensure_schema(connection)
-            cursor = connection.execute(DELETE_ANALYSIS_BY_ID_SQL, (cleaned_id,))
-            return cursor.rowcount > 0
-    except sqlite3.Error as exc:
-        logger.error("Failed to delete analysis record %s: %s", cleaned_id, exc)
-        raise HistoryDatabaseError("Unable to delete analysis history record.") from exc
-    finally:
-        connection.close()
+    with _db_session(db_path) as (backend, connection):
+        cursor = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, "DELETE FROM analysis_history WHERE id = {p} AND user_id = {p}"),
+            (cleaned_id, cleaned_user_id),
+        )
+        return cursor.rowcount > 0
 
-
-INSIGHTS_SOURCE_SQL = """
-SELECT
-    created_at,
-    match_score,
-    semantic_score,
-    overall_score,
-    skills_json,
-    matched_skills_json,
-    missing_skills_json,
-    job_skills_json,
-    matched_skill_count,
-    job_skill_count
-FROM analysis_history
-ORDER BY created_at DESC, rowid DESC
-LIMIT ?
-"""
 
 # Exact-match scores computed from fewer recognized job skills than this are flagged as low-confidence.
 LOW_COVERAGE_THRESHOLD = 3
@@ -436,7 +699,7 @@ def _average(values: list[float]) -> dict[str, Any]:
 def aggregate_history_insights(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize saved analyses: averages, category strength, recurring gaps and score trend.
 
-    ``rows`` are dicts with the INSIGHTS_SOURCE_SQL columns, JSON columns already decoded.
+    ``rows`` are dicts with the insights query columns, JSON columns already decoded.
     """
     ordered = sorted(rows, key=lambda r: r.get("created_at") or "")
     category_stats: dict[str, dict[str, Any]] = {}
@@ -524,18 +787,29 @@ def aggregate_history_insights(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def get_history_insights(*, limit: int = 200, db_path: Path | None = None) -> dict[str, Any]:
-    """Aggregate the most recent ``limit`` saved analyses for the Career Insights page."""
-    connection = _connect(db_path)
-    try:
-        with connection:
-            _ensure_schema(connection)
-        rows = connection.execute(INSIGHTS_SOURCE_SQL, (limit,)).fetchall()
-    except sqlite3.Error as exc:
-        logger.error("Failed to load analysis history insights: %s", exc)
-        raise HistoryDatabaseError("Unable to load analysis history insights.") from exc
-    finally:
-        connection.close()
+def get_history_insights(
+    *,
+    user_id: str,
+    limit: int = 200,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate the most recent ``limit`` saved analyses owned by ``user_id``."""
+    cleaned_user_id = (user_id or "").strip()
+    if not cleaned_user_id:
+        return aggregate_history_insights([])
+
+    insights_template = (
+        f"SELECT {_INSIGHTS_COLUMNS} FROM analysis_history "
+        "WHERE user_id = {p} "
+        "ORDER BY created_at DESC, {tie} LIMIT {p}"
+    )
+    with _db_session(db_path) as (backend, connection):
+        rows = _execute_query(
+            connection,
+            backend,
+            _sql_for(backend, insights_template),
+            (cleaned_user_id, limit),
+        ).fetchall()
 
     decoded = []
     for row in rows:

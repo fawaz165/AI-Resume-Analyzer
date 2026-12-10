@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Activity, ArrowRight, BarChart3, ChevronDown, CircleHelp, FileSearch, History, LoaderCircle, Menu, Sparkles, X } from 'lucide-react'
+import { Activity, ArrowRight, BarChart3, CircleHelp, FileSearch, History, LoaderCircle, LogIn, LogOut, Menu, Sparkles, X } from 'lucide-react'
+import AuthPanel from './components/AuthPanel.jsx'
 import Dashboard from './pages/Dashboard.jsx'
-import { checkHealth } from './services/api.js'
+import { checkHealth, clearAuthToken, fetchCurrentUser, getAuthToken, logoutUser, onUnauthorized } from './services/api.js'
 import './App.css'
 
 // Secondary pages (and their Recharts code) load only when opened.
@@ -18,11 +19,25 @@ const navigation = [
   { label: 'Career Insights', icon: BarChart3 },
 ]
 
+function getUserInitials(user) {
+  const source = (user?.full_name || user?.email || '').trim()
+  if (!source) return 'YW'
+  const parts = source.split(/[\s@._-]+/).filter(Boolean)
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase()
+  }
+  return source.slice(0, 2).toUpperCase()
+}
+
 export default function App() {
   const [backend, setBackend] = useState({ state: 'checking', label: 'Checking connection…' })
   const [checking, setChecking] = useState(false)
   const [active, setActive] = useState('Resume Analysis')
   const [menuOpen, setMenuOpen] = useState(false)
+  const [user, setUser] = useState(null)
+  const [authLoading, setAuthLoading] = useState(() => Boolean(getAuthToken()))
+  const [authNotice, setAuthNotice] = useState(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
 
   async function refreshHealth() {
     setChecking(true)
@@ -36,8 +51,40 @@ export default function App() {
     }
   }
 
-  // Check the real API on mount; an unavailable API is shown as disconnected.
-  useEffect(() => { refreshHealth() }, [])
+  useEffect(() => {
+    refreshHealth()
+    const unsubscribe = onUnauthorized(() => {
+      setUser(null)
+      setAuthNotice('Your session expired. Please sign in again.')
+    })
+
+    if (getAuthToken()) {
+      fetchCurrentUser()
+        .then((profile) => {
+          setUser(profile)
+          setAuthNotice(null)
+        })
+        .catch(() => {
+          clearAuthToken()
+          setUser(null)
+        })
+        .finally(() => setAuthLoading(false))
+    }
+
+    return unsubscribe
+  }, [])
+
+  function handleAuthSuccess(signedInUser) {
+    setUser(signedInUser)
+    setAuthNotice(null)
+    setAuthModalOpen(false)
+  }
+
+  function handleLogout() {
+    logoutUser()
+    setUser(null)
+    setAuthNotice(null)
+  }
 
   return (
     <div className="app-shell">
@@ -53,13 +100,39 @@ export default function App() {
           <p className="connection-copy">{backend.label}</p>
           <button className="connection-button" onClick={refreshHealth} disabled={checking}>{checking ? 'Checking…' : 'Check connection'}<ArrowRight size={14} /></button>
         </div>
-        <div className="sidebar-footer"><div className="avatar">YW</div><div className="user-meta"><strong>Your workspace</strong><span>Personal workspace</span></div><ChevronDown size={15} className="footer-chevron" /></div>
+        <div className="sidebar-footer">
+          <div className="avatar">{getUserInitials(user)}</div>
+          <div className="user-meta">
+            <strong>{user ? (user.full_name || user.email) : 'Guest session'}</strong>
+            <span>{user ? user.email : 'Sign in to save history'}</span>
+          </div>
+          {user ? (
+            <button type="button" className="sidebar-auth-button" aria-label="Sign out" title="Sign out" onClick={handleLogout}>
+              <LogOut size={15} />
+            </button>
+          ) : (
+            <button type="button" className="sidebar-auth-button" aria-label="Sign in" title="Sign in" onClick={() => { setAuthModalOpen(true); setMenuOpen(false) }}>
+              <LogIn size={15} />
+            </button>
+          )}
+        </div>
       </aside>
       {menuOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
       <main className="main-area">
         <header className="topbar"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>{active}</strong></div><div className="topbar-right"><span className="topbar-status"><span className={`status-dot status-${backend.state}`} />{backend.state === 'connected' ? 'System operational' : backend.state === 'checking' ? 'Connecting' : 'API offline'}</span><button className="help-button" aria-label="Help"><CircleHelp size={18} /></button></div></header>
-        <Suspense fallback={<PageLoading />}>{active === 'Analysis History' ? <HistoryPage onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : active === 'Career Insights' ? <CareerInsights onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : <Dashboard />}</Suspense>
+        <Suspense fallback={<PageLoading />}>{active === 'Analysis History' ? <HistoryPage user={user} authLoading={authLoading} authNotice={authNotice} onAuthSuccess={handleAuthSuccess} onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : active === 'Career Insights' ? <CareerInsights user={user} authLoading={authLoading} authNotice={authNotice} onAuthSuccess={handleAuthSuccess} onNavigateToAnalysis={() => setActive('Resume Analysis')} /> : <Dashboard user={user} onOpenAuth={() => setAuthModalOpen(true)} />}</Suspense>
       </main>
+      {authModalOpen && (
+        <div className="auth-modal-backdrop" role="dialog" aria-modal="true" aria-label="Sign in to ResumeAI">
+          <div className="auth-modal-shell">
+            <AuthPanel
+              initialNotice={authNotice}
+              onSuccess={handleAuthSuccess}
+              onCancel={() => setAuthModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

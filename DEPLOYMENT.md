@@ -1,102 +1,146 @@
 # Deployment Guide
 
-> **Current Status:**
-> - **Live Public Demo:** The React/Vite frontend is live on Vercel at https://ai-resume-analyzer-puce-omega-38.vercel.app/ and connects to the developer's Windows laptop backend via the persistent `ngrok` domain `negation-cotton-drew.ngrok-free.dev` -> `127.0.0.1:8000`.
-> - **Render Cloud Blueprint:** [render.yaml](render.yaml) and [deploy/ollama/](deploy/ollama/Dockerfile) are **prepared in the repository, not deployed** to a live Render account.
-> - **Demo Security Posture:** Review **Security Warnings** below and [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md) before opening any deployment to untrusted users. This demo has no authentication or rate limiting and is not production-secure.
+> **Architecture Overview:**
+> - **Frontend (Vercel):** React 18 + Vite 6 static app in `frontend/`, configured via `VITE_API_URL` (with `frontend/vercel.json` SPA/security headers).
+> - **Backend (Render / Cloud Python Host):** FastAPI service in `backend/` ([render.yaml](render.yaml)), serving PDF parsing, skill extraction, `all-MiniLM-L6-v2` semantic similarity, Analysis History, and Career Insights without any dependency on `ngrok`, `localhost`, or a developer laptop.
+> - **Database (PostgreSQL in Production / SQLite Locally):** Production persistence uses managed PostgreSQL via `DATABASE_URL` (avoiding ephemeral container filesystems). Local development continues to use SQLite (`backend/data/resumeai.db`) automatically when `DATABASE_URL` is unset.
+> - **Optional AI Recommendations (Ollama):** `deepseek-r1:1.5b` requires a separate Ollama host (`deploy/ollama/`). When `OLLAMA_BASE_URL` is unset or unreachable in production, recommendations gracefully return `unavailable` while all other features remain operational.
+> - **Note:** Deployment configurations in this repository are prepared for cloud deployment; follow the manual Render and Vercel steps below to deploy and verify them in your hosting accounts.
 
 ---
 
-## 1. Current Live Public Demo (Vercel + Laptop Backend via ngrok)
+## 1. Production Architecture
 
-| Layer | Host / Provider | Address / Entry Point | Notes |
+| Layer | Host / Provider | Source / Config | Notes |
 | :--- | :--- | :--- | :--- |
-| **Frontend (Public)** | Vercel (Static) | `https://ai-resume-analyzer-puce-omega-38.vercel.app/` | React 18 + Vite 6 static build hosted on Vercel; falls back to the persistent `ngrok` API origin when accessed publicly. |
-| **Public Tunnel** | `ngrok` | `negation-cotton-drew.ngrok-free.dev` | Free account-assigned persistent development domain forwarding HTTPS requests to local FastAPI (`127.0.0.1:8000`). |
-| **Backend & AI** | Developer Windows Laptop | `http://127.0.0.1:8000` | FastAPI + Uvicorn + PyMuPDF + CPU PyTorch (`all-MiniLM-L6-v2`) + local Ollama (`deepseek-r1:1.5b`). |
-| **Frontend (Local)** | Developer Windows Laptop | `http://127.0.0.1:5173/` | Vite dev server launched alongside the backend for local testing. |
-
-### Manual Startup & Runtime Controls
-
-- **Manual Launch Only:** The laptop services start **only** when the developer double-clicks [start_resumeai.bat](start_resumeai.bat), which invokes [resumeai_autostart.ps1](resumeai_autostart.ps1). Nothing starts automatically at Windows boot or logon.
-- **Startup Sequence:** Verifies or starts Ollama, launches FastAPI (`127.0.0.1:8000`), starts the Vite frontend (`127.0.0.1:5173`), starts `ngrok http --url=negation-cotton-drew.ngrok-free.dev 8000`, waits for health checks, and opens both `http://127.0.0.1:5173/` and `https://ai-resume-analyzer-puce-omega-38.vercel.app/`.
-- **Public Demo Environment Settings:** Sets `HISTORY_ENABLED=false` (SQLite writes disabled; `/api/history*` returns HTTP `403`), restricts `CORS_ORIGINS` to `https://ai-resume-analyzer-puce-omega-38.vercel.app`, `http://127.0.0.1:5173`, and `http://localhost:5173`, and configures Ollama with `OLLAMA_THINK=true`, `OLLAMA_NUM_PREDICT=1024`, `OLLAMA_MAX_ATTEMPTS=2`, and `OLLAMA_TIMEOUT_SECONDS=120`.
-- **Availability Requirement:** Public analysis requests depend on the developer's laptop being powered on, awake, online, and running [start_resumeai.bat](start_resumeai.bat). When the laptop is offline or shut down, the Vercel UI remains reachable, while live backend analysis endpoints are unavailable.
+| **Frontend** | Vercel | `frontend/` | Reads `VITE_API_URL` at build time; no hardcoded `ngrok` or `localhost` fallback on public domains. |
+| **Backend API** | Render Web Service (`resumeai-api`) | `backend/`, [render.yaml](render.yaml) | Python `3.11.9`, CPU PyTorch + `all-MiniLM-L6-v2` (`standard` plan, >= 2 GB RAM recommended). |
+| **Database** | Managed PostgreSQL (`resumeai-db` / Neon / Supabase) | `DATABASE_URL` | Persistent `analysis_history` storage across restarts and redeployments; automatic non-destructive migrations. |
+| **LLM Service *(Optional)*** | Private Docker Service (`resumeai-ollama`) | [deploy/ollama/](deploy/ollama/Dockerfile) | Requires **2–4 GB RAM** + `5 GB` persistent disk at `/root/.ollama` for `deepseek-r1:1.5b`. |
 
 ---
 
-## 2. Prepared Render Blueprint (Not Deployed)
+## 2. Environment Variables
 
-> **Status: Prepared, not deployed.** This repository includes [render.yaml](render.yaml), environment-variable configuration, and an optional Ollama container ([deploy/ollama/Dockerfile](deploy/ollama/Dockerfile)) for a self-contained cloud deployment. Nothing has been deployed to a live Render account.
+Full reference is in [backend/.env.example](backend/.env.example), [frontend/.env.example](frontend/.env.example), and [render.yaml](render.yaml).
 
-### 2.1 Service Sizing
-
-| Service | Render Type | Root / Source | Resource & Notes |
+### Backend (`resumeai-api`)
+| Variable | Required in Production | Example / Default | Purpose |
 | :--- | :--- | :--- | :--- |
-| `resumeai-web` | Static Site | `frontend/` (`dist/`) | Free static tier sufficient. Inlines `VITE_API_URL` at build time; includes SPA rewrite `/* -> /index.html`. |
-| `resumeai-api` | Python Web Service | `backend/` | Requires **>= 2 GB RAM** (`standard` plan in `render.yaml`) for CPU PyTorch + `all-MiniLM-L6-v2` (`~90 MB` pre-cached during build). Mounts 1 GB persistent disk at `/var/data` for SQLite history. |
-| `resumeai-ollama` *(optional)* | Private Docker Service | `deploy/ollama/` | Requires **2–4 GB RAM** + `/root/.ollama` disk (`5 GB`) for `deepseek-r1:1.5b` (`~1.1 GB`). If omitted, matching and semantic scoring still work and recommendations return `unavailable`. |
+| `PYTHON_VERSION` | Yes (Render) | `3.11.9` | Matches `requirements-torch-cpu.txt` and `requirements-lock.txt`. |
+| `CORS_ORIGINS` | **Yes** | `https://ai-resume-analyzer-puce-omega-38.vercel.app` | Comma-separated exact allowed browser origins (no trailing slash, no `*`). |
+| `AUTH_SECRET_KEY` | **Yes** | Auto-generated in `render.yaml` (`>= 32` chars) | HMAC-SHA256 signing secret for user session tokens. Fails closed (`503`) if missing/weak in production. |
+| `AUTH_TOKEN_TTL_SECONDS` | Optional | `604800` (7 days) | Bearer session token lifetime in seconds. |
+| `HISTORY_ENABLED` | Yes | `true` | Enables saving analysis summaries (scoped to `user_id`) and serving `/api/history*`. |
+| `DATABASE_URL` | **Yes** | `postgresql://...` (from Render DB) | Persistent PostgreSQL connection string (`postgres://` is normalized automatically). |
+| `RATE_LIMIT_WINDOW_SECONDS` | Optional | `60` | Sliding-window interval for API rate limiting. |
+| `RATE_LIMIT_AUTH_MAX` / `_PARSE_MAX` / `_HISTORY_MAX` | Optional | `15` / `10` / `60` | Per-client/user request caps per window (`429` + `Retry-After`). |
+| `HF_HOME` | Recommended | `/opt/render/project/src/backend/.hf-cache` | Keeps build-time cached `all-MiniLM-L6-v2` weights available at runtime. |
+| `MAX_JOB_DESCRIPTION_CHARS` | Optional | `10000` | Maximum characters accepted in `job_description`. |
+| `OLLAMA_BASE_URL` | Optional | `""` (empty) or `http://resumeai-ollama:11434` | Leave empty if no Ollama service is deployed; set to an internal/reachable URL if hosting Ollama. |
+| `OLLAMA_MODEL` | Optional | `deepseek-r1:1.5b` | Ollama model tag. |
+| `OLLAMA_TIMEOUT_SECONDS` | Optional | `240` | Shared request timeout budget across generation attempts. |
+| `OLLAMA_THINK` / `OLLAMA_NUM_PREDICT` / `OLLAMA_MAX_ATTEMPTS` | Optional | `true` / `1024` / `3` | Controls DeepSeek reasoning separation, token budget, and quality-check retries. |
+| `RESUMEAI_DB_PATH` | Local / Disk only | `backend/data/resumeai.db` | Used only when `DATABASE_URL` is unset (local SQLite development). |
+
+### Frontend (Vercel)
+| Variable | Required in Production | Example | Purpose |
+| :--- | :--- | :--- | :--- |
+| `VITE_API_URL` | **Yes** | `https://<your-render-service>.onrender.com` | Public HTTPS base URL of the FastAPI backend (inlined at `npm run build` time). |
 
 ---
 
-## 3. Essential Environment Variables
+## 3. Database Configuration & Migrations
 
-Full reference is in [backend/.env.example](backend/.env.example) and [render.yaml](render.yaml).
-
-### Backend (`resumeai-api` / local FastAPI)
-- `PYTHON_VERSION`: Pinned to `3.11.9` in `render.yaml` to match the backend lockfiles.
-- `CORS_ORIGINS`: Exact comma-separated frontend URLs (e.g., `https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173`). Restricts browser origins to this list when set.
-- `HISTORY_ENABLED`: Set **`false`** on public deployments (live demo launchers and `render.yaml` default) until authentication exists; disables DB writes and returns `403` on `/api/history/*`.
-- `RESUMEAI_DB_PATH`: SQLite path on persistent disk when history is enabled (e.g., `/var/data/resumeai.db`).
-- `OLLAMA_BASE_URL`: Ollama endpoint (`http://127.0.0.1:11434` locally, or private service URL such as `http://resumeai-ollama:11434` on Render).
-- `OLLAMA_MODEL` / `OLLAMA_TIMEOUT_SECONDS` / `OLLAMA_MAX_ATTEMPTS`: Defaults `deepseek-r1:1.5b`, `240`, `3` (live laptop demo overrides timeout/attempts to `120` / `2`).
-- `OLLAMA_THINK` / `OLLAMA_NUM_PREDICT` / `OLLAMA_KEEP_ALIVE`: Defaults `true`, `1024`, `30m`. Keep `OLLAMA_THINK=true` so reasoning tokens stay separate from recommendations.
-- `MAX_JOB_DESCRIPTION_CHARS`: Maximum JD length accepted (`10000` default).
-- `HF_HOME`: Optional Hugging Face cache path (set to `/opt/render/project/src/backend/.hf-cache` in `render.yaml` so build-time `all-MiniLM-L6-v2` weights persist at runtime).
-
-### Frontend (`resumeai-web` / Vercel)
-- `VITE_API_URL`: Public backend base URL (baked into static JS during `npm run build`).
-- `NODE_VERSION`: `22` (required for `npm test` test runner glob support).
+- **Production (PostgreSQL):** Set `DATABASE_URL` (for example via the `resumeai-db` database in [render.yaml](render.yaml), or an external managed PostgreSQL database such as Neon or Supabase).
+  - On startup (`init_db`), the backend creates `users`, `analysis_history`, and indexes (`idx_users_email`, `idx_analysis_history_created_at`, `idx_analysis_history_user_created`) if missing, checks `information_schema.columns`, and applies non-destructive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations without dropping or modifying existing records.
+  - Every saved `analysis_history` row is associated with an authenticated `user_id`. Legacy rows without `user_id` (`NULL`) are preserved in the database and never exposed to any user.
+  - Only analysis summaries, timestamps, scores, skill maps, and recommendations are saved—**never** uploaded PDF files, raw resume text, or job description text. Passwords are stored exclusively as per-user salted `scrypt` hashes.
+  - **Render Free DB Note:** Render's `free` PostgreSQL plan expires after 30 days. For long-term retention, use a paid Render PostgreSQL plan (`basic-256mb` or higher) or an external persistent PostgreSQL provider.
+- **Local Development (SQLite):** Leave `DATABASE_URL` unset. The backend uses `RESUMEAI_DB_PATH` or defaults to `backend/data/resumeai.db` with automatic schema migrations.
+- **Ephemeral Filesystem Protection:** If `HISTORY_ENABLED=true` in a cloud environment (`RENDER=true`, etc.) without `DATABASE_URL` or a custom `RESUMEAI_DB_PATH`, startup logs a warning and `/api/health` reports `database.persistent: false`.
 
 ---
 
-## 4. Deploying with `render.yaml` (Optional Cloud Target)
+## 4. Deploying the Backend on Render
 
-1. Verify local checks pass before pushing (`python -m pytest -q` with `backend/requirements-dev-lock.txt`, `npm test`, `npm run build`) and ensure no local `.env`, database, or PDF files are staged.
-2. Push to your Git repository, then in Render select **New -> Blueprint** and choose this repo.
-3. Supply prompted values (`CORS_ORIGINS`, `OLLAMA_BASE_URL`, `VITE_API_URL`) and apply the Blueprint (`autoDeploy` is `false`).
-4. Once Render assigns real `onrender.com` URLs, update `CORS_ORIGINS` on `resumeai-api` and `VITE_API_URL` on `resumeai-web`, then rebuild the static site.
+1. Verify local checks pass before pushing (`python -m pytest -q` in `backend/`, `npm test` and `npm run build` in `frontend/`) and ensure no `.env`, database, or PDF files are committed.
+2. Push your changes to GitHub.
+3. In the Render Dashboard, click **New -> Blueprint** (or update your existing Blueprint), select this repository, and apply [render.yaml](render.yaml).
+   - This provisions `resumeai-db` (PostgreSQL) and `resumeai-api` (Python web service) with `HISTORY_ENABLED=true`, `DATABASE_URL` wired from `resumeai-db`, and `CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app`.
+   - *(Manual alternative without Blueprint)*: Create a Render PostgreSQL database and a Python Web Service with Root Directory `backend`, Build Command:
+     `pip install --upgrade pip && pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt && pip install -r requirements-lock.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
+     Start Command:
+     `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
+     Health Check Path: `/api/health`.
+4. Trigger a deploy and note the assigned backend URL (e.g., `https://resumeai-api.onrender.com`).
+5. Verify `CORS_ORIGINS` on `resumeai-api` matches your exact Vercel origin(s) (no trailing `/`), e.g. `https://ai-resume-analyzer-puce-omega-38.vercel.app` (comma-separated if you also use a custom domain).
 
-<details>
-<summary>Manual Render Build & Start Commands (without Blueprint)</summary>
+---
 
-- **Backend Build:**
-  `pip install --upgrade pip && pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt && pip install -r requirements-lock.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
-- **Backend Start:**
-  `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers`
-  *(Omit `--forwarded-allow-ips='*'` unless Uvicorn is reachable only through a trusted reverse proxy whose IPs are not static/known. The prepared [render.yaml](render.yaml) sets `--forwarded-allow-ips='*'` because Render proxy IPs are not specified in this repository; if your reverse proxy uses fixed IPs/CIDRs, pass `--forwarded-allow-ips='<TRUSTED_PROXY_CIDR>'` instead.)*
-- **Backend Health Check:** `/api/health`
-- **Frontend Build:** `npm ci && npm test && npm run build` (Publish directory: `dist`)
+## 5. Configuring the Frontend on Vercel
 
-</details>
+1. Open your Vercel project -> **Settings -> Build and Deployment**:
+   - **Root Directory:** `frontend`
+   - **Framework Preset:** Vite
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+2. Open **Settings -> Environment Variables** and add:
+   - `VITE_API_URL` = `https://<your-render-backend-domain>` (no trailing slash) for **Production** (and Preview if desired).
+3. Trigger a **Redeploy** in Vercel (Vite bakes `VITE_API_URL` into static JS at build time, so changing the variable requires a rebuild).
 
-### Post-Deploy Smoke Checks
+---
+
+## 6. AI Model Hosting Requirements
+
+1. **Semantic Embeddings (`all-MiniLM-L6-v2`):**
+   - Runs directly inside `resumeai-api` using CPU PyTorch (`~90 MB` model weights cached during build via `HF_HOME`).
+   - Requires `>= 2 GB` RAM (`standard` plan in `render.yaml`) to load and run reliably alongside FastAPI and PyMuPDF.
+2. **LLM Recommendations (`deepseek-r1:1.5b` via Ollama):**
+   - **Not included in `resumeai-api` or Vercel.** Local `127.0.0.1:11434` is not reachable from a cloud backend.
+   - To enable AI recommendations in production, deploy [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) as a **private** service (never expose port `11434` publicly; Ollama has no built-in auth) with **2–4 GB RAM** and a **5 GB** disk at `/root/.ollama`, then set `OLLAMA_BASE_URL=http://resumeai-ollama:11434` (or your private service URL) on `resumeai-api`.
+   - When `OLLAMA_BASE_URL` is left empty or Ollama is unreachable, `/api/resumes/parse` still completes (`200 OK`) with exact matching, semantic scoring, requirements analysis, and history persistence, while returning `recommendations_available: false` (`status: "unavailable"`).
+
+---
+
+## 7. Production Verification Steps
+
+Run these checks against your live deployed URLs after deploying both Render and Vercel:
+
 ```bash
-curl https://<backend-host>/api/health
-curl -i https://<backend-host>/api/history   # Expect 403 when HISTORY_ENABLED=false
+# 1. Health & database readiness check (expect HTTP 200, status: "healthy", database.status: "connected")
+curl -i https://<your-render-backend-domain>/api/health
+
+# 2. CORS OPTIONS preflight check for the exact Vercel origin (including Authorization header)
+curl -i -X OPTIONS https://<your-render-backend-domain>/api/history \
+  -H "Origin: https://ai-resume-analyzer-puce-omega-38.vercel.app" \
+  -H "Access-Control-Request-Method: GET" \
+  -H "Access-Control-Request-Headers: Accept, Content-Type, Authorization"
+
+# 3. Verify unauthenticated history & insights requests are rejected with HTTP 401
+curl -i https://<your-render-backend-domain>/api/history
+curl -i https://<your-render-backend-domain>/api/history/insights
+
+# 4. Register a user and verify authenticated history access
+curl -i -X POST https://<your-render-backend-domain>/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"demo@example.com","password":"StrongPassword123"}'
 ```
 
+Then verify in the browser at `https://ai-resume-analyzer-puce-omega-38.vercel.app/`:
+1. Sidebar shows **Connected to backend** / **System operational**.
+2. Opening **Analysis History** or **Career Insights** while signed out prompts you to **Sign in** or **Create account**.
+3. Create an account (or sign in), upload a synthetic PDF resume + sample job description, and click **Analyze my resume**.
+4. Open **Analysis History** and **Career Insights** — confirm your record appears, **Refresh** succeeds, and signing into a second account shows an empty isolated history (cannot view or delete the first user's records).
+5. Restart/redeploy `resumeai-api` in Render, then refresh **Analysis History** and **Career Insights** to confirm PostgreSQL persistence across restarts.
+
 ---
 
-## 5. Security Warnings
+## 8. Security Controls & Remaining Considerations
 
-Resolve these before opening any deployment as a production multi-user service:
-
-1. **No Authentication on API or History:** If `HISTORY_ENABLED=true`, anyone reaching the API can list saved filenames, scores, and skills or delete records. Keep `HISTORY_ENABLED=false` until user authentication and per-user row scoping are implemented.
-2. **No Rate Limiting:** `POST /api/resumes/parse` runs CPU-heavy embeddings and serialized Ollama calls; add reverse-proxy or app-level rate limiting to prevent resource exhaustion.
-3. **Keep Ollama Private:** Ollama has no built-in authentication—bind it locally (`127.0.0.1:11434`) or host it only on a private network (`deploy/ollama/`) and never expose port `11434` publicly.
-4. **No Native OCR on Standard Python Runtime:** Tesseract (`TESSDATA_PREFIX`) is not included in standard Render Python runtimes; scanned PDFs without selectable text return HTTP `422`.
-5. **Data Retention, Encryption & Container Tags:** Backend Python packages are pinned for Python `3.11` in [requirements-torch-cpu.txt](backend/requirements-torch-cpu.txt) and [requirements-lock.txt](backend/requirements-lock.txt), whereas [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) still uses `ollama/ollama:latest` and should be pinned before production. Local SQLite (`resumeai.db`) also lacks automatic retention expiry or application-level encryption at rest.
-6. **Trusted Proxy Headers:** `render.yaml` configures `uvicorn ... --proxy-headers --forwarded-allow-ips='*'`. Trusting forwarded headers from `*` is safe only when the backend cannot be reached except via a trusted reverse proxy; outside that setup, omit `--forwarded-allow-ips='*'` (keeping Uvicorn's `127.0.0.1` default) or restrict `--forwarded-allow-ips` to known trusted proxy IPs/CIDRs.
-
-For the full security audit, synthetic demo instructions, and mandatory vs. optional production fixes, see [docs/SECURE_DEMO_PLAN.md](docs/SECURE_DEMO_PLAN.md).
+- **Authentication & Per-User Isolation:** User registration and login (`POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`) use salted `scrypt` password hashes and HMAC-SHA256 bearer tokens (`AUTH_SECRET_KEY`). All `/api/history*` endpoints require authentication and filter/delete strictly by `user_id`. Anonymous `POST /api/resumes/parse` runs are stateless and never saved to the database.
+- **Rate Limiting & Cache Headers:** In-memory sliding-window rate limits protect `/api/auth/*`, `/api/resumes/parse`, and `/api/history*`, and all `/api/*` responses include `Cache-Control: no-store`, `Pragma: no-cache`, and `X-Content-Type-Options: nosniff`.
+- **Rate Limiter Scope:** The built-in rate limiter is in-memory per Python worker process; if scaling to multiple backend workers/instances, add a shared Redis rate limiter or reverse-proxy rate limiting.
+- **Password Reset & Multi-Worker Token Revocation:** Self-service email verification / password reset and shared token revocation lists are not implemented yet.
+- **Secrets:** Never commit `.env`, `AUTH_SECRET_KEY`, or `DATABASE_URL` to Git; configure them only in Render and Vercel dashboards.
+- **No Native OCR on Standard Python Runtime:** Scanned image-only PDFs without selectable text return HTTP `422` unless Tesseract OCR is installed in a custom container.

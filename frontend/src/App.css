@@ -208,3 +208,25 @@
 .scope-note{color:#a0622a}
 .card-insight-unverified strong{color:#6f7187}
 @media(max-width:780px){.requirements-grid{grid-template-columns:1fr}}
+/* Authentication card, modal, and sidebar session controls */
+.user-meta{min-width:0;flex:1}.user-meta strong,.user-meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-auth-button{margin-left:auto;width:30px;height:30px;border-radius:8px;border:1px solid #3c3d59;background:#26273f;color:#c8c7dc;display:grid;place-items:center;flex:none;transition:all .18s}
+.sidebar-auth-button:hover{border-color:#7770ad;color:#fff;background:#312f50}
+.auth-page-wrap{margin-top:16px;display:flex;justify-content:center}
+.auth-card{width:100%;max-width:440px;background:#fff;border:1px solid #e6e4f2;border-radius:14px;padding:24px 26px;box-shadow:0 8px 28px #24233f0d;display:grid;gap:10px}
+.auth-card-top{display:flex;align-items:center;justify-content:space-between}
+.auth-card h2{margin:0;font:700 18px/1.25 Manrope,sans-serif;letter-spacing:-.4px;color:#24233f}
+.auth-subtitle{margin:0 0 4px;font-size:11px;line-height:1.55;color:#73758c}
+.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#f4f3fa;padding:4px;border-radius:10px;margin-top:2px}
+.auth-tab{height:32px;border:0;border-radius:7px;background:transparent;color:#686a82;font-size:11px;font-weight:600;transition:all .18s}
+.auth-tab-active{background:#fff;color:#4f3ec2;box-shadow:0 2px 6px #26254a12}
+.auth-error{margin-top:2px}
+.auth-form{display:grid;gap:11px;margin-top:4px}
+.auth-field{display:grid;gap:5px;font-size:10px;font-weight:600;color:#4e5068}
+.auth-input{height:38px;border:1px solid #dfe0ec;border-radius:8px;padding:0 11px;font:11.5px 'DM Sans',sans-serif;color:#2c2d46;background:#fcfcff;transition:border-color .18s,box-shadow .18s}
+.auth-input:focus{outline:0;border-color:#8a7ae0;box-shadow:0 0 0 3px #6654d914;background:#fff}
+.auth-submit{height:39px;margin-top:2px;font-size:11px}
+.auth-privacy-note{margin:4px 0 0;padding-top:10px;border-top:1px solid #f0f0f6;display:flex;align-items:flex-start;gap:6px;font-size:9.5px;line-height:1.45;color:#7f8196}
+.auth-privacy-note svg{flex:none;margin-top:1px;color:#6654d9}
+.auth-modal-backdrop{position:fixed;inset:0;z-index:40;background:#16162978;display:grid;place-items:center;padding:18px;backdrop-filter:blur(2px)}
+.auth-modal-shell{width:100%;max-width:440px}

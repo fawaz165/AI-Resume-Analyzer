@@ -11,6 +11,7 @@ from typing import Iterable
 import urllib.error
 import urllib.request
 
+from app.config import is_production_env
 from app.services.requirement_extractor import (
     DOMAIN_CATALOG,
     SOFT_SKILL_CATALOG,
@@ -684,6 +685,23 @@ def _read_positive_int_env(name: str, default: int) -> int:
         return default
 
 
+def resolve_ollama_base_url() -> str | None:
+    """Resolve the configured Ollama endpoint, or None when disabled/unconfigured in production."""
+    raw = os.getenv("OLLAMA_BASE_URL")
+    if raw is None:
+        return None if is_production_env() else DEFAULT_OLLAMA_BASE_URL
+    cleaned = raw.strip().rstrip("/")
+    if cleaned.lower() in {"", "none", "off", "disabled", "false"}:
+        return None
+    return cleaned
+
+
+def is_ollama_configured() -> bool:
+    """True when a valid HTTP(S) Ollama endpoint is configured for this environment."""
+    url = resolve_ollama_base_url()
+    return bool(url and url.startswith(("http://", "https://")))
+
+
 def generate_recommendations(
     resume_text: str | None,
     job_description: str | None,
@@ -695,9 +713,9 @@ def generate_recommendations(
     related_skills: dict[str, list[str]] | None = None,
     requirements: dict | None = None,
 ) -> RecommendationResult:
-    """Generate personalized recommendations using the local Ollama API and deepseek-r1:1.5b."""
-    base_url = os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL).rstrip("/")
-    model = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
+    """Generate personalized recommendations using the configured Ollama API and model."""
+    base_url = resolve_ollama_base_url()
+    model = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
     keep_alive = os.getenv("OLLAMA_KEEP_ALIVE", DEFAULT_OLLAMA_KEEP_ALIVE)
     num_ctx = _read_positive_int_env("OLLAMA_NUM_CTX", DEFAULT_OLLAMA_NUM_CTX)
     num_predict = _read_positive_int_env("OLLAMA_NUM_PREDICT", DEFAULT_OLLAMA_NUM_PREDICT)
@@ -713,6 +731,24 @@ def generate_recommendations(
             available=False,
             status="skipped",
             message="Provide both a resume and a job description to generate LLM recommendations.",
+            model=model,
+        )
+
+    if not base_url:
+        return RecommendationResult(
+            recommendations=[],
+            available=False,
+            status="unavailable",
+            message="AI recommendations are unavailable because no Ollama service is configured (OLLAMA_BASE_URL is not set).",
+            model=model,
+        )
+
+    if not base_url.startswith(("http://", "https://")):
+        return RecommendationResult(
+            recommendations=[],
+            available=False,
+            status="unavailable",
+            message="AI recommendations are unavailable because OLLAMA_BASE_URL is invalid.",
             model=model,
         )
 
@@ -791,13 +827,13 @@ def generate_recommendations(
             if kept:
                 break
             return failure("timeout", "Local Ollama request timed out before recommendations could be generated.")
-        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
             logger.warning("LLM generation unavailable after %.2fs: %s", time.perf_counter() - start, exc)
             if kept:
                 break
             return failure(
                 "unavailable",
-                f"Local Ollama service is unavailable at {base_url}. Start Ollama to enable AI recommendations.",
+                f"Ollama AI service is unavailable at {base_url}. Ensure Ollama is running and reachable to enable AI recommendations.",
             )
 
         if not isinstance(data, dict):

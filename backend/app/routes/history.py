@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -10,12 +12,14 @@ from app.database import (
     get_history_insights,
     list_analysis_records,
 )
+from app.services.auth_service import get_current_user
+from app.utils.rate_limit import enforce_rate_limit
 
 HISTORY_DISABLED_DETAIL = "Analysis history is disabled on this server."
 
 
 def require_history_enabled() -> None:
-    """Block every history endpoint when HISTORY_ENABLED=false (recommended for public deployments)."""
+    """Block every history endpoint when HISTORY_ENABLED=false."""
     if not history_enabled():
         raise HTTPException(status_code=403, detail=HISTORY_DISABLED_DETAIL)
 
@@ -23,7 +27,7 @@ def require_history_enabled() -> None:
 router = APIRouter(
     prefix="/api/history",
     tags=["history"],
-    dependencies=[Depends(require_history_enabled)],
+    dependencies=[Depends(require_history_enabled), Depends(get_current_user)],
 )
 
 
@@ -89,15 +93,19 @@ class HistoryDeleteResponse(BaseModel):
 @router.get(
     "",
     response_model=HistoryListResponse,
-    summary="List saved resume analysis history records",
+    summary="List saved resume analysis history records for the authenticated user",
 )
 async def get_history_list(
+    request: Request,
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=10000),
+    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> HistoryListResponse:
+    enforce_rate_limit(request, scope="history", user_id=current_user["id"])
     try:
         items, total = await run_in_threadpool(
             list_analysis_records,
+            user_id=current_user["id"],
             limit=limit,
             offset=offset,
         )
@@ -108,12 +116,17 @@ async def get_history_list(
 
 @router.get(
     "/insights",
-    summary="Aggregate saved analyses into career insights (averages, strongest categories, recurring gaps, trend)",
+    summary="Aggregate saved analyses into career insights for the authenticated user",
 )
-async def get_career_insights(limit: int = Query(default=200, ge=1, le=500)) -> dict:
+async def get_career_insights(
+    request: Request,
+    limit: int = Query(default=200, ge=1, le=500),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict:
     # Declared before /{analysis_id} so "insights" is not treated as a record ID.
+    enforce_rate_limit(request, scope="history", user_id=current_user["id"])
     try:
-        return await run_in_threadpool(get_history_insights, limit=limit)
+        return await run_in_threadpool(get_history_insights, user_id=current_user["id"], limit=limit)
     except HistoryDatabaseError as exc:
         raise HTTPException(status_code=500, detail="Unable to access analysis history database.") from exc
 
@@ -121,11 +134,24 @@ async def get_career_insights(limit: int = Query(default=200, ge=1, le=500)) -> 
 @router.get(
     "/{analysis_id}",
     response_model=HistoryRecordResponse,
-    summary="Retrieve a single saved analysis record by ID",
+    summary="Retrieve a single saved analysis record owned by the authenticated user",
 )
-async def get_history_detail(analysis_id: str) -> HistoryRecordResponse:
+async def get_history_detail(
+    request: Request,
+    analysis_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> HistoryRecordResponse:
+    enforce_rate_limit(request, scope="history", user_id=current_user["id"])
+    cleaned_id = (analysis_id or "").strip()
+    if not cleaned_id or len(cleaned_id) > 64:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+
     try:
-        record = await run_in_threadpool(get_analysis_record, analysis_id)
+        record = await run_in_threadpool(
+            get_analysis_record,
+            cleaned_id,
+            user_id=current_user["id"],
+        )
     except HistoryDatabaseError as exc:
         raise HTTPException(status_code=500, detail="Unable to access analysis history database.") from exc
 
@@ -137,14 +163,27 @@ async def get_history_detail(analysis_id: str) -> HistoryRecordResponse:
 @router.delete(
     "/{analysis_id}",
     response_model=HistoryDeleteResponse,
-    summary="Delete a saved analysis record by ID",
+    summary="Delete a saved analysis record owned by the authenticated user",
 )
-async def remove_history_record(analysis_id: str) -> HistoryDeleteResponse:
+async def remove_history_record(
+    request: Request,
+    analysis_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> HistoryDeleteResponse:
+    enforce_rate_limit(request, scope="history", user_id=current_user["id"])
+    cleaned_id = (analysis_id or "").strip()
+    if not cleaned_id or len(cleaned_id) > 64:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+
     try:
-        deleted = await run_in_threadpool(delete_analysis_record, analysis_id)
+        deleted = await run_in_threadpool(
+            delete_analysis_record,
+            cleaned_id,
+            user_id=current_user["id"],
+        )
     except HistoryDatabaseError as exc:
         raise HTTPException(status_code=500, detail="Unable to access analysis history database.") from exc
 
     if not deleted:
         raise HTTPException(status_code=404, detail="Analysis record not found.")
-    return HistoryDeleteResponse(deleted_id=analysis_id)
+    return HistoryDeleteResponse(deleted_id=cleaned_id)

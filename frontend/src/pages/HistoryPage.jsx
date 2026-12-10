@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import AnalysisDashboard from '../components/AnalysisDashboard.jsx'
+import AuthPanel from '../components/AuthPanel.jsx'
 import {
   deleteAnalysisHistoryRecord,
   getAnalysisHistoryRecord,
@@ -27,10 +28,16 @@ import {
   formatMatchScore,
 } from '../utils/analysisSummary.js'
 
-export default function HistoryPage({ onNavigateToAnalysis }) {
+export default function HistoryPage({
+  user,
+  authLoading = false,
+  authNotice = null,
+  onAuthSuccess,
+  onNavigateToAnalysis,
+}) {
   const [items, setItems] = useState([])
   const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState(null)
   const [selectedRecord, setSelectedRecord] = useState(null)
@@ -39,8 +46,10 @@ export default function HistoryPage({ onNavigateToAnalysis }) {
   const [deletingId, setDeletingId] = useState(null)
 
   const loadHistory = useCallback(async () => {
+    if (!user) return
     setLoading(true)
     setError(null)
+    setNotice(null)
     try {
       const data = await listAnalysisHistory()
       const nextItems = Array.isArray(data?.items) ? data.items : []
@@ -51,11 +60,20 @@ export default function HistoryPage({ onNavigateToAnalysis }) {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [user])
 
   useEffect(() => {
+    if (authLoading) return
+    if (!user) {
+      setItems([])
+      setTotal(0)
+      setSelectedRecord(null)
+      setError(null)
+      setLoading(false)
+      return
+    }
     loadHistory()
-  }, [loadHistory])
+  }, [authLoading, user, loadHistory])
 
   async function handleOpen(id) {
     setOpeningId(id)
@@ -177,17 +195,21 @@ export default function HistoryPage({ onNavigateToAnalysis }) {
           </p>
         </div>
         <div className="history-hero-actions">
-          <span className="history-total-pill">
-            {total} {total === 1 ? 'record' : 'records'}
-          </span>
-          <button
-            type="button"
-            className="history-refresh-button"
-            onClick={loadHistory}
-            disabled={loading}
-          >
-            <RefreshCw size={14} className={loading ? 'spinner' : ''} /> {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
+          {user && (
+            <>
+              <span className="history-total-pill">
+                {total} {total === 1 ? 'record' : 'records'}
+              </span>
+              <button
+                type="button"
+                className="history-refresh-button"
+                onClick={loadHistory}
+                disabled={loading}
+              >
+                <RefreshCw size={14} className={loading ? 'spinner' : ''} /> {loading ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </>
+          )}
           {typeof onNavigateToAnalysis === 'function' && (
             <button type="button" className="primary-button history-new-button" onClick={onNavigateToAnalysis}>
               New analysis <ArrowUpRight size={15} />
@@ -199,7 +221,7 @@ export default function HistoryPage({ onNavigateToAnalysis }) {
       <div className="history-privacy-banner">
         <LockKeyhole size={14} />
         <span>
-          PDFs are processed temporarily and not retained. Filenames and analysis summaries (timestamps, scores, skill lists, and AI recommendations) may be saved in SQLite. Filenames often contain your name.
+          PDFs are processed temporarily and not retained. Filenames and analysis summaries (timestamps, scores, skill lists, and AI recommendations) may be saved in the database (PostgreSQL or SQLite). Filenames often contain your name.
         </span>
       </div>
 
@@ -215,7 +237,22 @@ export default function HistoryPage({ onNavigateToAnalysis }) {
         </div>
       )}
 
-      {loading ? (
+      {authLoading ? (
+        <div className="history-state-card">
+          <LoaderCircle size={24} className="spinner history-state-icon" />
+          <strong>Checking your session…</strong>
+          <p>Verifying your private workspace access.</p>
+        </div>
+      ) : !user ? (
+        <div className="auth-page-wrap">
+          <AuthPanel
+            title="Sign in to view your analysis history"
+            subtitle="Only your own saved resume analyses, scores, and recommendations are accessible in your account."
+            initialNotice={authNotice}
+            onSuccess={onAuthSuccess}
+          />
+        </div>
+      ) : loading ? (
         <div className="history-state-card">
           <LoaderCircle size={24} className="spinner history-state-icon" />
           <strong>Loading analysis history…</strong>

@@ -99,10 +99,10 @@ def test_configured_cors_allows_only_configured_origin(monkeypatch, fresh_client
         assert "access-control-allow-origin" not in denied.headers
 
 
-def test_public_demo_vercel_cors_and_startup_diagnostics(monkeypatch, fresh_client, caplog):
+def test_production_vercel_cors_preflight_health_and_startup_diagnostics(monkeypatch, fresh_client, caplog):
     vercel_origin = "https://ai-resume-analyzer-puce-omega-38.vercel.app"
     monkeypatch.setenv("CORS_ORIGINS", vercel_origin)
-    monkeypatch.setenv("HISTORY_ENABLED", "false")
+    monkeypatch.setenv("HISTORY_ENABLED", "true")
 
     with caplog.at_level("INFO", logger="resumeai.startup"):
         with fresh_client() as client:
@@ -111,81 +111,143 @@ def test_public_demo_vercel_cors_and_startup_diagnostics(monkeypatch, fresh_clie
             assert health.headers["access-control-allow-origin"] == vercel_origin
             assert health.headers["access-control-allow-origin"] != "*"
             assert "access-control-allow-credentials" not in health.headers
+            assert health.headers["cache-control"] == "no-store"
+            assert health.headers["x-content-type-options"] == "nosniff"
+            health_body = health.json()
+            assert health_body["status"] == "healthy"
+            assert health_body["history_enabled"] is True
+            assert health_body["database"]["status"] == "connected"
+            assert health_body["database"]["backend"] == "sqlite"
 
-            preflight = client.options(
-                "/api/resumes/parse",
-                headers={
-                    "Origin": vercel_origin,
-                    "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Accept, Content-Type, ngrok-skip-browser-warning",
-                },
-            )
-            assert preflight.status_code == 200
-            assert preflight.headers["access-control-allow-origin"] == vercel_origin
-            assert preflight.headers["access-control-allow-origin"] != "*"
-            assert "ngrok-skip-browser-warning" in preflight.headers["access-control-allow-headers"].lower()
-            assert "access-control-allow-credentials" not in preflight.headers
+            for method, path in (
+                ("POST", "/api/resumes/parse"),
+                ("POST", "/api/auth/login"),
+                ("GET", "/api/auth/me"),
+                ("GET", "/api/history"),
+                ("GET", "/api/history/insights"),
+                ("DELETE", "/api/history/test-id"),
+            ):
+                preflight = client.options(
+                    path,
+                    headers={
+                        "Origin": vercel_origin,
+                        "Access-Control-Request-Method": method,
+                        "Access-Control-Request-Headers": "Accept, Content-Type, Cache-Control, Authorization",
+                    },
+                )
+                assert preflight.status_code == 200
+                assert preflight.headers["access-control-allow-origin"] == vercel_origin
+                assert preflight.headers["access-control-allow-origin"] != "*"
+                allow_hdrs = preflight.headers["access-control-allow-headers"].lower()
+                assert "content-type" in allow_hdrs
+                assert "authorization" in allow_hdrs
+                assert "access-control-allow-credentials" not in preflight.headers
 
             disallowed = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
             assert disallowed.status_code == 200
             assert "access-control-allow-origin" not in disallowed.headers
 
-            blocked_history = client.get("/api/history", headers={"Origin": vercel_origin})
-            assert blocked_history.status_code == 403
-            assert blocked_history.headers["access-control-allow-origin"] == vercel_origin
+            unauth_history = client.get("/api/history", headers={"Origin": vercel_origin})
+            assert unauth_history.status_code == 401
+            assert unauth_history.headers["access-control-allow-origin"] == vercel_origin
+
+            reg = client.post(
+                "/api/auth/register",
+                headers={"Origin": vercel_origin},
+                json={"email": "vercel-user@example.com", "password": "strongpassword123"},
+            )
+            assert reg.status_code == 201
+            token = reg.json()["access_token"]
+
+            history = client.get(
+                "/api/history",
+                headers={"Origin": vercel_origin, "Authorization": f"Bearer {token}"},
+            )
+            assert history.status_code == 200
+            assert history.headers["access-control-allow-origin"] == vercel_origin
+            assert history.headers["cache-control"] == "no-store"
 
     startup_messages = [rec.message for rec in caplog.records if rec.name == "resumeai.startup"]
-    assert any(vercel_origin in msg and "history=disabled" in msg for msg in startup_messages)
+    assert any(vercel_origin in msg and "history=enabled" in msg for msg in startup_messages)
 
 
-def test_launcher_scripts_configure_persistent_cors_history_and_demo_settings(monkeypatch, fresh_client):
-    expected_origins = (
-        "https://ai-resume-analyzer-puce-omega-38.vercel.app,"
-        "http://127.0.0.1:5173,"
-        "http://localhost:5173"
-    )
-    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
-    start_project = (repo_root / "start_project.bat").read_text(encoding="utf-8")
-    start_public = (repo_root / "start_public_demo.bat").read_text(encoding="utf-8")
-
-    for script in (start_project, start_public):
-        assert f"CORS_ORIGINS={expected_origins}" in script
-        assert "HISTORY_ENABLED=false" in script
-        assert "127.0.0.1" in script and "8000" in script
-
-    # start_project.bat also enforces the env vars in the PowerShell Uvicorn launch process.
-    assert "$env:CORS_ORIGINS = '" + expected_origins + "'" in start_project
-    assert "$env:HISTORY_ENABLED = 'false'" in start_project
-
-    for setting in (
-        "OLLAMA_THINK=true",
-        "OLLAMA_MAX_ATTEMPTS=2",
-        "OLLAMA_NUM_PREDICT=1024",
-        "OLLAMA_TIMEOUT_SECONDS=120",
-    ):
-        assert setting in start_public
-
-    monkeypatch.setenv("CORS_ORIGINS", expected_origins)
+def test_history_disabled_returns_403_and_reports_disabled_in_health(monkeypatch, fresh_client):
+    vercel_origin = "https://ai-resume-analyzer-puce-omega-38.vercel.app"
+    monkeypatch.setenv("CORS_ORIGINS", vercel_origin)
     monkeypatch.setenv("HISTORY_ENABLED", "false")
+
     with fresh_client() as client:
-        for origin in expected_origins.split(","):
-            health = client.get("/api/health", headers={"Origin": origin})
-            assert health.status_code == 200
-            assert health.headers["access-control-allow-origin"] == origin
-            preflight = client.options(
-                "/api/resumes/parse",
-                headers={
-                    "Origin": origin,
-                    "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "Accept, Content-Type, ngrok-skip-browser-warning",
-                },
-            )
-            assert preflight.status_code == 200
-            assert preflight.headers["access-control-allow-origin"] == origin
-            assert "ngrok-skip-browser-warning" in preflight.headers["access-control-allow-headers"].lower()
-        denied = client.get("/api/health", headers={"Origin": "https://evil.example.org"})
-        assert "access-control-allow-origin" not in denied.headers
-        assert client.get("/api/history").status_code == 403
+        health = client.get("/api/health", headers={"Origin": vercel_origin})
+        assert health.status_code == 200
+        assert health.json()["status"] == "healthy"
+        assert health.json()["history_enabled"] is False
+        assert health.json()["database"]["status"] == "disabled"
+
+        blocked_history = client.get("/api/history", headers={"Origin": vercel_origin})
+        assert blocked_history.status_code == 403
+        assert blocked_history.headers["access-control-allow-origin"] == vercel_origin
+
+
+def test_render_blueprint_enables_production_history_postgres_and_vercel_cors():
+    import yaml
+
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    blueprint = yaml.safe_load((repo_root / "render.yaml").read_text(encoding="utf-8"))
+    raw_text = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    assert "ngrok" not in raw_text.lower()
+
+    db_names = [db["name"] for db in blueprint["databases"]]
+    assert "resumeai-db" in db_names
+
+    api_service = next(svc for svc in blueprint["services"] if svc["name"] == "resumeai-api")
+    env = {item["key"]: item for item in api_service["envVars"]}
+    assert env["HISTORY_ENABLED"]["value"] == "true"
+    assert env["CORS_ORIGINS"]["value"] == "https://ai-resume-analyzer-puce-omega-38.vercel.app"
+    assert env["DATABASE_URL"]["fromDatabase"]["name"] == "resumeai-db"
+    assert env["AUTH_SECRET_KEY"]["generateValue"] is True
+    assert api_service["healthCheckPath"] == "/api/health"
+
+
+def test_database_url_normalization_and_startup_failure_reporting(monkeypatch, fresh_client):
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:secret-pass@db.example.com:5432/resumeai")
+    assert config.get_database_url() == "postgresql://user:secret-pass@db.example.com:5432/resumeai"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:secret-pass@db.example.com:5432/resumeai")
+    assert config.get_database_url() == "postgresql://user:secret-pass@db.example.com:5432/resumeai"
+
+    # Simulate a failing database connection at startup and during health checks;
+    # the service must stay up in degraded state without leaking credentials.
+    monkeypatch.setenv("DATABASE_URL", "mysql://user:secret-pass@bad-host/db")
+    monkeypatch.setenv("HISTORY_ENABLED", "true")
+    with fresh_client() as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["status"] == "degraded"
+        assert body["database"]["status"] == "error"
+        assert "secret-pass" not in json.dumps(body)
+        assert "bad-host" not in json.dumps(body)
+
+
+def test_production_ephemeral_storage_warning_when_sqlite_default_used(monkeypatch, fresh_client, caplog):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("RESUMEAI_DB_PATH", raising=False)
+    monkeypatch.setenv("HISTORY_ENABLED", "true")
+
+    with caplog.at_level("WARNING"):
+        with fresh_client() as client:
+            health = client.get("/api/health").json()
+            assert health["database"]["persistent"] is False
+            assert health["recommendations"]["configured"] is False
+            assert health["auth"]["configured"] is False
+            assert health["status"] == "degraded"
+
+    db_warnings = [rec.message for rec in caplog.records if rec.name == "resumeai.database"]
+    assert any("ephemeral" in msg.lower() for msg in db_warnings)
+    startup_warnings = [rec.message for rec in caplog.records if rec.name == "resumeai.startup"]
+    assert any("CORS_ORIGINS" in msg for msg in startup_warnings)
 
 
 @pytest.mark.parametrize("value,expected", [(None, True), ("true", True), ("1", True), ("false", False), ("0", False), ("OFF", False)])

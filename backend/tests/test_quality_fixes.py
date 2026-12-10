@@ -282,11 +282,21 @@ def test_unreliable_pdf_text_uses_ocr_when_available(monkeypatch):
     assert "OCR" in warnings[0]
 
 
+def _register_headers(email: str = "quality@example.com") -> tuple[dict[str, str], str]:
+    resp = client.post(
+        "/api/auth/register",
+        json={"email": email, "password": "strongpassword123"},
+    ).json()
+    return {"Authorization": f"Bearer {resp['access_token']}"}, resp["user"]["id"]
+
+
 def test_parse_endpoint_returns_extraction_fields(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
     _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""})
+    headers, user_id = _register_headers("extract@example.com")
     response = client.post(
         "/api/resumes/parse",
+        headers=headers,
         files={"file": ("resume.pdf", _make_pdf("Python developer, XGBoost models"), "application/pdf")},
         data={"job_description": "Need Python and Machine Learning."},
     )
@@ -296,7 +306,7 @@ def test_parse_endpoint_returns_extraction_fields(monkeypatch):
     assert body["ocr_used"] is False
     assert body["related_skills"] == {"Machine Learning": ["XGBoost"]}
     assert body["match_score"] == 50.0
-    saved = get_analysis_record(body["analysis_id"])
+    saved = get_analysis_record(body["analysis_id"], user_id=user_id)
     assert saved["related_skills"] == {"Machine Learning": ["XGBoost"]}
 
 
@@ -360,24 +370,27 @@ def test_aggregate_insights_computes_averages_strengths_gaps_and_trend():
 def test_insights_endpoint_reads_saved_history(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
     _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""})
-    empty = client.get("/api/history/insights")
+    headers, _ = _register_headers("insights@example.com")
+    empty = client.get("/api/history/insights", headers=headers)
     assert empty.status_code == 200 and empty.json()["total_analyses"] == 0
 
     for jd in ("Need Python and Docker.", "Need Python, Docker and AWS."):
         client.post(
             "/api/resumes/parse",
+            headers=headers,
             files={"file": ("resume.pdf", _make_pdf("Python developer"), "application/pdf")},
             data={"job_description": jd},
         )
-    body = client.get("/api/history/insights").json()
+    body = client.get("/api/history/insights", headers=headers).json()
     assert body["total_analyses"] == 2
     assert body["recurring_missing_skills"][0]["skill"] == "Docker"
     assert body["recurring_missing_skills"][0]["count"] == 2
 
 
 def test_insights_endpoint_disabled_with_history(monkeypatch):
+    headers, _ = _register_headers("disabled@example.com")
     monkeypatch.setenv("HISTORY_ENABLED", "false")
-    response = client.get("/api/history/insights")
+    response = client.get("/api/history/insights", headers=headers)
     assert response.status_code == 403
 
 
@@ -402,8 +415,10 @@ def test_existing_database_without_related_skills_column_is_migrated(isolated_te
     connection.close()
 
     init_db()
-    assert get_analysis_record("old")["related_skills"] == {}
+    # Legacy row without user_id is preserved in DB, never returned to users, and new user-owned rows migrate cleanly.
+    assert get_analysis_record("old", user_id="any-user") is None
     saved = save_analysis_record(
+        user_id="user-1",
         filename="new.pdf", total_pages=1, character_count=10, skills={}, skill_count=0,
         match_score=None, semantic_score=None, overall_score=None, semantic_status="skipped",
         matched_skills={}, missing_skills={}, job_skills={}, matched_skill_count=0,
@@ -411,7 +426,7 @@ def test_existing_database_without_related_skills_column_is_migrated(isolated_te
         recommendations_status="skipped", recommendations_message=None, recommendation_model=None,
         related_skills={"Machine Learning": ["XGBoost"]},
     )
-    assert get_analysis_record(saved["analysis_id"])["related_skills"] == {"Machine Learning": ["XGBoost"]}
+    assert get_analysis_record(saved["analysis_id"], user_id="user-1")["related_skills"] == {"Machine Learning": ["XGBoost"]}
 
 
 def test_lines_repeating_prompt_instructions_are_rejected():

@@ -182,6 +182,18 @@ test('Career Insights is a real page connected to the sidebar and lazily loaded'
   const page = source('../src/pages/CareerInsights.jsx')
   assert.match(page, /getCareerInsights/)
   assert.match(page, /No saved analyses yet/)
+  assert.match(page, /onClick=\{load\}/)
+  assert.match(page, /<AuthPanel/)
+  const history = source('../src/pages/HistoryPage.jsx')
+  assert.match(history, /listAnalysisHistory/)
+  assert.match(history, /onClick=\{loadHistory\}/)
+  assert.match(history, /No saved analyses yet/)
+  assert.match(history, /<AuthPanel/)
+  assert.match(app, /onUnauthorized/)
+  assert.match(app, /handleLogout/)
+  const authPanel = source('../src/components/AuthPanel.jsx')
+  assert.match(authPanel, /loginUser/)
+  assert.match(authPanel, /registerUser/)
 })
 
 test('AI card label is renamed and keeps the model information', () => {
@@ -196,7 +208,7 @@ test('privacy text says PDFs are not retained and summaries may be saved', () =>
   const history = source('../src/pages/HistoryPage.jsx')
   assert.match(dashboard, /processed temporarily and not retained; filename and analysis summary may be saved/)
   assert.doesNotMatch(dashboard, /never stored|Your files stay private/)
-  assert.match(history, /Filenames and analysis summaries .* may be saved in SQLite/)
+  assert.match(history, /Filenames and analysis summaries .* may be saved in the database/)
 })
 
 test('results views and charts are code-split out of the initial bundle', () => {

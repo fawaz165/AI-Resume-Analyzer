@@ -311,8 +311,14 @@ def test_parse_endpoint_returns_requirements_and_history_does_not_store_jd_lines
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
     _fake_ollama(monkeypatch, "")
     client = TestClient(app)
+    auth = client.post(
+        "/api/auth/register",
+        json={"email": "designer@example.com", "password": "strongpassword123"},
+    ).json()
+    headers = {"Authorization": f"Bearer {auth['access_token']}"}
     response = client.post(
         "/api/resumes/parse",
+        headers=headers,
         files={"file": ("designer.pdf", _make_pdf(HTML_CSS_RESUME), "application/pdf")},
         data={"job_description": PRODUCT_DESIGNER_JD},
     )
@@ -324,7 +330,7 @@ def test_parse_endpoint_returns_requirements_and_history_does_not_store_jd_lines
     assert requirements["unrecognized_lines"] == ["Turn complex workflows into clear, accessible experiences"]
     assert body["match_score"] == 22.2
 
-    saved = get_analysis_record(body["analysis_id"])
+    saved = get_analysis_record(body["analysis_id"], user_id=auth["user"]["id"])
     assert "requirements" not in saved
     raw_db = isolated_test_database.read_bytes()
     assert b"Turn complex workflows" not in raw_db

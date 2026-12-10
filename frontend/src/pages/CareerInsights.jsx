@@ -21,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import AuthPanel from '../components/AuthPanel.jsx'
 import { getCareerInsights } from '../services/api.js'
 import { buildCareerInsightsView, formatMatchScore } from '../utils/analysisSummary.js'
 
@@ -56,12 +57,19 @@ function TrendTooltip({ active, payload }) {
   )
 }
 
-export default function CareerInsights({ onNavigateToAnalysis }) {
+export default function CareerInsights({
+  user,
+  authLoading = false,
+  authNotice = null,
+  onAuthSuccess,
+  onNavigateToAnalysis,
+}) {
   const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
 
   const load = useCallback(async () => {
+    if (!user) return
     setLoading(true)
     setError(null)
     try {
@@ -71,9 +79,18 @@ export default function CareerInsights({ onNavigateToAnalysis }) {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [user])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    if (authLoading) return
+    if (!user) {
+      setData(null)
+      setError(null)
+      setLoading(false)
+      return
+    }
+    load()
+  }, [authLoading, user, load])
 
   const view = buildCareerInsightsView(data)
 
@@ -86,16 +103,33 @@ export default function CareerInsights({ onNavigateToAnalysis }) {
           <p>Average scores, the skill areas where you match best, the gaps that keep coming up, and how your scores change over time.</p>
         </div>
         <div className="history-hero-actions">
-          {!loading && !error && (
+          {user && !loading && !error && (
             <span className="history-total-pill">{view.total} {view.total === 1 ? 'analysis' : 'analyses'}</span>
           )}
-          <button type="button" className="history-refresh-button" onClick={load} disabled={loading}>
-            <RefreshCw size={14} className={loading ? 'spinner' : ''} /> {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
+          {user && (
+            <button type="button" className="history-refresh-button" onClick={load} disabled={loading}>
+              <RefreshCw size={14} className={loading ? 'spinner' : ''} /> {loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          )}
         </div>
       </section>
 
-      {loading ? (
+      {authLoading ? (
+        <div className="history-state-card">
+          <LoaderCircle size={24} className="spinner history-state-icon" />
+          <strong>Checking your session…</strong>
+          <p>Verifying your private workspace access.</p>
+        </div>
+      ) : !user ? (
+        <div className="auth-page-wrap">
+          <AuthPanel
+            title="Sign in to view your career insights"
+            subtitle="Insights are computed exclusively from your own saved resume analyses."
+            initialNotice={authNotice}
+            onSuccess={onAuthSuccess}
+          />
+        </div>
+      ) : loading ? (
         <div className="history-state-card">
           <LoaderCircle size={24} className="spinner history-state-icon" />
           <strong>Loading career insights…</strong>

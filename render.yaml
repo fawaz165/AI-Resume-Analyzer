@@ -1,25 +1,31 @@
-# Render Blueprint for ResumeAI (React static site + FastAPI web service).
+# Render Blueprint for ResumeAI FastAPI Backend + Managed PostgreSQL.
 #
-# This file prepares deployment; it does not deploy anything by itself.
-# See DEPLOYMENT.md for prerequisites, plan sizing, the optional Ollama service,
-# and the security limitations to resolve before exposing the app publicly.
-#
-# Values marked `sync: false` are prompted for in the Render Dashboard when the
-# Blueprint is first applied, because they depend on the URLs Render assigns.
+# The React/Vite frontend is hosted separately on Vercel and connects to this
+# backend via Vercel's VITE_API_URL environment variable.
+# See DEPLOYMENT.md for exact Render and Vercel setup steps, database plan notes,
+# and optional Ollama AI model hosting requirements.
+
+databases:
+  # Managed PostgreSQL ensures analysis history and career insights persist
+  # across backend restarts, container rebuilds, and redeployments.
+  # Note: Render's "free" database plan expires after 30 days; switch to a paid
+  # plan (e.g. basic-256mb) or supply an external DATABASE_URL (Neon/Supabase)
+  # for long-term retention.
+  - name: resumeai-db
+    databaseName: resumeai
+    user: resumeai
+    plan: free
 
 services:
-  # ---------------------------------------------------------------------------
-  # FastAPI backend
-  # ---------------------------------------------------------------------------
   - type: web
     name: resumeai-api
     runtime: python
     rootDir: backend
-    # PyTorch + all-MiniLM-L6-v2 do not fit in the 512 MB free instance.
+    # PyTorch + all-MiniLM-L6-v2 do not fit reliably in a 512 MB free instance.
     plan: standard
     # CPU-only PyTorch is installed first from the CPU wheel index, then locked PyPI
-    # runtime dependencies are installed without CUDA packages, and all-MiniLM-L6-v2
-    # is cached inside the project directory so the running service never downloads it.
+    # runtime dependencies (including psycopg[binary] for PostgreSQL) are installed,
+    # and all-MiniLM-L6-v2 is cached inside the project directory for runtime use.
     buildCommand: >-
       pip install --upgrade pip &&
       pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt &&
@@ -36,68 +42,37 @@ services:
       # during the build is present at runtime.
       - key: HF_HOME
         value: /opt/render/project/src/backend/.hf-cache
-      # Exact frontend origin(s), comma-separated, e.g. https://resumeai-web.onrender.com
+      # Exact production Vercel frontend origin (comma-separated if adding more origins).
       - key: CORS_ORIGINS
-        sync: false
-      # SQLite history file. Point this at a mounted persistent disk; without a
-      # disk the file is lost on every deploy/restart.
-      - key: RESUMEAI_DB_PATH
-        value: /var/data/resumeai.db
-      # Keep history disabled for a public deployment until authentication is
-      # added (see DEPLOYMENT.md, "Security limitations").
+        value: https://ai-resume-analyzer-puce-omega-38.vercel.app
+      # Enable persistent history and Career Insights in production.
       - key: HISTORY_ENABLED
-        value: "false"
+        value: "true"
+      # Persistent PostgreSQL connection string injected from resumeai-db.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: resumeai-db
+          property: connectionString
+      # Cryptographic signing secret for user session tokens (>= 32 chars).
+      # Render auto-generates a secure random value on Blueprint creation.
+      - key: AUTH_SECRET_KEY
+        generateValue: true
+      - key: AUTH_TOKEN_TTL_SECONDS
+        value: "604800"
       - key: MAX_JOB_DESCRIPTION_CHARS
         value: "10000"
-      # Ollama endpoint, e.g. http://resumeai-ollama:11434 for a Render private
-      # service. Leave as-is and recommendations degrade to "unavailable".
+      # Optional private Ollama endpoint (e.g. http://resumeai-ollama:11434).
+      # Leave empty when no Ollama server is deployed; matching & scoring stay active
+      # and LLM recommendations gracefully degrade to "unavailable".
       - key: OLLAMA_BASE_URL
-        sync: false
+        value: ""
       - key: OLLAMA_MODEL
         value: deepseek-r1:1.5b
       - key: OLLAMA_TIMEOUT_SECONDS
         value: "240"
-      # deepseek-r1 reasons before answering; keep reasoning separate and budget tokens for it.
       - key: OLLAMA_THINK
         value: "true"
       - key: OLLAMA_NUM_PREDICT
         value: "1024"
-      # Attempts to collect 3 recommendations that pass quality checks, within OLLAMA_TIMEOUT_SECONDS.
       - key: OLLAMA_MAX_ATTEMPTS
         value: "3"
-    disk:
-      name: resumeai-data
-      mountPath: /var/data
-      sizeGB: 1
-
-  # ---------------------------------------------------------------------------
-  # React frontend (Vite static build)
-  # ---------------------------------------------------------------------------
-  - type: web
-    name: resumeai-web
-    runtime: static
-    rootDir: frontend
-    buildCommand: npm ci && npm test && npm run build
-    staticPublishPath: dist
-    autoDeploy: false
-    envVars:
-      - key: NODE_VERSION
-        value: "22"
-      # Public URL of the backend, e.g. https://resumeai-api.onrender.com
-      # (Vite inlines this at build time; redeploy after changing it.)
-      - key: VITE_API_URL
-        sync: false
-    routes:
-      - type: rewrite
-        source: /*
-        destination: /index.html
-    headers:
-      - path: /*
-        name: X-Content-Type-Options
-        value: nosniff
-      - path: /*
-        name: Referrer-Policy
-        value: strict-origin-when-cross-origin
-      - path: /*
-        name: X-Frame-Options
-        value: DENY

@@ -7,7 +7,7 @@ import { parseResume } from '../services/api.js'
 
 const sample = `About the role\nWe’re looking for a Product Designer to shape thoughtful, intuitive experiences across our digital products. You’ll work closely with product managers and engineers from early discovery through launch.\n\nWhat you’ll do\n• Lead end-to-end product design, from research and journey mapping to polished UI\n• Build and maintain a scalable design system\n• Turn complex workflows into clear, accessible experiences\n• Use prototypes and user feedback to validate design decisions\n\nWhat we’re looking for\n• 3+ years of product design experience at a technology company\n• Strong Figma skills and a portfolio of shipped digital products\n• Experience with design systems, prototyping, and usability testing\n• Clear communication and close cross-functional collaboration\n• Familiarity with HTML and CSS is a plus\n\nNice to have: experience with data-rich products and accessibility standards.`
 
-export default function Dashboard() {
+export default function Dashboard({ user = null, onOpenAuth }) {
   const [file, setFile] = useState(null)
   const [description, setDescription] = useState('')
   const [notice, setNotice] = useState(null)
@@ -40,7 +40,12 @@ export default function Dashboard() {
     try {
       const result = await parseResume(file, description, { signal: controller.signal })
       setParsedResume(result)
-      setNotice({ type: 'success', text: 'Resume analysis completed successfully.' })
+      setNotice({
+        type: 'success',
+        text: user && result.analysis_id
+          ? 'Resume analysis completed and saved to your private history.'
+          : 'Resume analysis completed successfully. Sign in to save future analyses to your history.',
+      })
     } catch (error) {
       setNotice({ type: 'error', text: error.message || 'The resume could not be analyzed. Please try again.' })
     } finally {

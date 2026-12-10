@@ -331,3 +331,76 @@ def test_regression_repeated_hallucinations_and_partial_results_never_fabricated
     assert "implied experience with a missing skill" in (result.message or "")
     assert "stated numbers or results not on the resume" in (result.message or "")
     assert "Missing recommendations are not filled in automatically." in (result.message or "")
+
+
+def test_empty_invalid_or_unconfigured_production_ollama_degrades_gracefully(monkeypatch):
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("urlopen should not be called when Ollama is unconfigured/invalid")
+
+    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fail_if_called)
+
+    for bad_url in ("", "   ", "disabled", "none"):
+        monkeypatch.setenv("OLLAMA_BASE_URL", bad_url)
+        res = generate_recommendations(resume_text="Python developer", job_description="Python role")
+        assert res.available is False
+        assert res.status == "unavailable"
+        assert res.recommendations == []
+
+    monkeypatch.setenv("OLLAMA_BASE_URL", "not-a-valid-url")
+    invalid = generate_recommendations(resume_text="Python developer", job_description="Python role")
+    assert invalid.available is False
+    assert invalid.status == "unavailable"
+    assert "invalid" in (invalid.message or "").lower()
+
+    # In production with OLLAMA_BASE_URL unset, never attempt localhost loopback.
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    prod = generate_recommendations(resume_text="Python developer", job_description="Python role")
+    assert prod.available is False
+    assert prod.status == "unavailable"
+
+
+def test_parse_endpoint_succeeds_and_persists_history_when_ollama_fails(monkeypatch):
+    from io import BytesIO
+    import numpy as np
+    import pymupdf as fitz
+    from fastapi.testclient import TestClient
+    from app.main import app
+    import app.services.job_matcher as job_matcher
+
+    class _FakeModel:
+        def encode(self, chunks):
+            return np.vstack([np.array([1.0, 1.0]) for _ in chunks])
+
+    monkeypatch.setattr(job_matcher, "SentenceTransformer", lambda *_a, **_kw: _FakeModel())
+    monkeypatch.setattr(
+        "app.routes.resumes.generate_recommendations",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("unexpected Ollama failure")),
+    )
+
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "Python FastAPI engineer")
+    buf = BytesIO()
+    doc.save(buf)
+    doc.close()
+
+    test_client = TestClient(app)
+    reg = test_client.post(
+        "/api/auth/register",
+        json={"email": "ollama-fallback@example.com", "password": "strongpassword123"},
+    ).json()
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    resp = test_client.post(
+        "/api/resumes/parse",
+        headers=headers,
+        files={"file": ("cv.pdf", buf.getvalue(), "application/pdf")},
+        data={"job_description": "Need Python and Docker."},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["match_score"] == 50.0
+    assert body["recommendations_available"] is False
+    assert body["recommendations_status"] == "unavailable"
+    assert body["analysis_id"] is not None
+    assert test_client.get("/api/history", headers=headers).json()["total"] == 1
