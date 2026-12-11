@@ -38,7 +38,7 @@ for /f "tokens=5" %%P in ('netstat -ano -p tcp ^| findstr /R /C:":%PORT% .*LISTE
 rem Define environment variables directly inside this process before launching Uvicorn.
 set "FRONTEND_ORIGIN="
 set "CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173"
-set "HISTORY_ENABLED=false"
+set "HISTORY_ENABLED=true"
 set "OLLAMA_THINK=true"
 set "OLLAMA_MAX_ATTEMPTS=2"
 set "OLLAMA_NUM_PREDICT=1024"

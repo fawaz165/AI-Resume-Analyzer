@@ -16,7 +16,7 @@ set "FRONTEND_PID_FILE=%PROJECT_ROOT%.resumeai-frontend.pid"
 set "VENV_PY=%BACKEND_DIR%\venv\Scripts\python.exe"
 set "FRONTEND_ORIGIN="
 set "CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173"
-set "HISTORY_ENABLED=false"
+set "HISTORY_ENABLED=true"
 
 :MENU
 cls
@@ -547,7 +547,7 @@ if ($backendPortOpen) {
         try {
             $env:FRONTEND_ORIGIN = ''
             $env:CORS_ORIGINS = 'https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173'
-            $env:HISTORY_ENABLED = 'false'
+            $env:HISTORY_ENABLED = 'true'
             $backendProc = Start-Process -FilePath $env:VENV_PY -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 8000' -WorkingDirectory $env:BACKEND_DIR -WindowStyle Normal -PassThru
             Set-Content -LiteralPath $env:BACKEND_PID_FILE -Value $backendProc.Id -Encoding ascii
             $backendState = 'Starting'

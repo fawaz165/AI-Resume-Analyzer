@@ -176,7 +176,7 @@ function Ensure-BackendRunning {
     $expectedCors = 'https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173'
     $env:FRONTEND_ORIGIN = ''
     $env:CORS_ORIGINS = $expectedCors
-    $env:HISTORY_ENABLED = 'false'
+    $env:HISTORY_ENABLED = 'true'
     $env:OLLAMA_BASE_URL = $OllamaUrl
     $env:OLLAMA_THINK = 'true'
     $env:OLLAMA_MAX_ATTEMPTS = '2'
@@ -184,7 +184,7 @@ function Ensure-BackendRunning {
     $env:OLLAMA_TIMEOUT_SECONDS = '120'
 
     Write-Log "Starting FastAPI backend on http://${BackendHost}:${BackendPort}..."
-    Write-Log "Configured CORS_ORIGINS=$expectedCors | HISTORY_ENABLED=false | OLLAMA_THINK=true | OLLAMA_MAX_ATTEMPTS=2 | OLLAMA_NUM_PREDICT=1024 | OLLAMA_TIMEOUT_SECONDS=120"
+    Write-Log "Configured CORS_ORIGINS=$expectedCors | HISTORY_ENABLED=true | OLLAMA_THINK=true | OLLAMA_MAX_ATTEMPTS=2 | OLLAMA_NUM_PREDICT=1024 | OLLAMA_TIMEOUT_SECONDS=120"
 
     $backendOut = Join-Path $LogDir 'backend-stdout.log'
     $backendErr = Join-Path $LogDir 'backend-stderr.log'

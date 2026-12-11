@@ -333,3 +333,55 @@ def test_generate_recommendations_reports_incomplete_when_model_only_echoes_inpu
     assert result.available is False
     assert result.status == "incomplete"
     assert result.recommendations == []
+
+
+def test_local_windows_launchers_enable_history_by_default():
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    for filename in ("start_project.bat", "start_public_demo.bat", "start_resumeai.bat", "resumeai_autostart.ps1"):
+        content = (repo_root / filename).read_text(encoding="utf-8")
+        assert "HISTORY_ENABLED=false" not in content, filename
+        assert "HISTORY_ENABLED = 'false'" not in content, filename
+        assert "HISTORY_ENABLED=true" in content or "HISTORY_ENABLED = 'true'" in content, filename
+
+
+def test_local_default_config_enables_history_and_authenticated_crud_workflow(monkeypatch, fresh_client):
+    monkeypatch.delenv("HISTORY_ENABLED", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+
+    with fresh_client() as client:
+        health = client.get("/api/health").json()
+        assert health["status"] == "healthy"
+        assert health["history_enabled"] is True
+        assert health["database"]["backend"] == "sqlite"
+        assert health["database"]["status"] == "connected"
+
+        reg = client.post(
+            "/api/auth/register",
+            json={"email": "localdev@example.com", "password": "StrongPassword123"},
+        )
+        assert reg.status_code == 201
+        headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+        parsed = client.post(
+            "/api/resumes/parse",
+            headers=headers,
+            files={"file": ("local.pdf", _make_pdf("Python developer"), "application/pdf")},
+            data={"job_description": "Need Python and Docker."},
+        )
+        assert parsed.status_code == 200
+        analysis_id = parsed.json()["analysis_id"]
+        assert analysis_id is not None
+
+        history = client.get("/api/history", headers=headers)
+        assert history.status_code == 200
+        assert history.json()["total"] == 1
+        assert history.json()["items"][0]["id"] == analysis_id
+
+        insights = client.get("/api/history/insights", headers=headers)
+        assert insights.status_code == 200
+        assert insights.json()["total_analyses"] == 1
+
+        deleted = client.delete(f"/api/history/{analysis_id}", headers=headers)
+        assert deleted.status_code == 200
+        assert client.get("/api/history", headers=headers).json()["total"] == 0

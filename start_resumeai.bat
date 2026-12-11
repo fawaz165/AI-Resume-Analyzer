@@ -13,7 +13,7 @@ echo Project:       %PROJECT_ROOT%
 echo Local site:    http://127.0.0.1:5173/
 echo Public site:   https://ai-resume-analyzer-puce-omega-38.vercel.app/
 echo Ngrok domain:  negation-cotton-drew.ngrok-free.dev
-echo History:       disabled (HISTORY_ENABLED=false)
+echo History:       enabled (HISTORY_ENABLED=true)
 echo ============================================================
 echo.
 
