@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { Activity, ArrowRight, BarChart3, CircleHelp, FileSearch, History, LoaderCircle, LogIn, LogOut, Menu, Sparkles, X } from 'lucide-react'
 import AuthPanel from './components/AuthPanel.jsx'
 import Dashboard from './pages/Dashboard.jsx'
-import { checkHealth, clearAuthToken, fetchCurrentUser, getAuthToken, logoutUser, onUnauthorized } from './services/api.js'
+import { API_UNCONFIGURED_MESSAGE, checkHealth, clearAuthToken, fetchCurrentUser, getAuthToken, logoutUser, onUnauthorized } from './services/api.js'
 import './App.css'
 
 // Secondary pages (and their Recharts code) load only when opened.
@@ -44,8 +44,11 @@ export default function App() {
     try {
       await checkHealth()
       setBackend({ state: 'connected', label: 'Connected to backend' })
-    } catch {
-      setBackend({ state: 'disconnected', label: 'Backend is unavailable' })
+    } catch (err) {
+      setBackend({
+        state: 'disconnected',
+        label: err?.message === API_UNCONFIGURED_MESSAGE ? 'Backend API URL not configured' : 'Backend is unavailable',
+      })
     } finally {
       setChecking(false)
     }

@@ -64,7 +64,7 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Principal $principal `
     -Settings $settings `
-    -Description 'Automatically starts Ollama, ResumeAI FastAPI backend, Vite frontend, and ngrok tunnel at Windows user logon.' | Out-Null
+    -Description 'Automatically starts ResumeAI FastAPI backend, Vite frontend, and ngrok tunnel at Windows user logon.' | Out-Null
 
 $registered = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
 Write-Host "Registered scheduled task '$TaskName' cleanly (State: $($registered.State), User: $userId)."

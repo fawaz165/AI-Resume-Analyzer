@@ -38,29 +38,9 @@ class _FakeEmbeddingModel:
         return np.vstack(vectors)
 
 
-class _FakeHttpResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def read(self) -> bytes:
-        return self._raw
-
-
 @pytest.fixture(autouse=True)
 def mock_ai(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
-    monkeypatch.setattr(
-        "app.services.recommendation_service.urllib.request.urlopen",
-        lambda req, timeout=150.0: _FakeHttpResponse(
-            {"response": "- Emphasize your Python backend engineering outcomes."}
-        ),
-    )
 
 
 def _make_pdf(text: str) -> bytes:

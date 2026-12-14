@@ -110,7 +110,6 @@ def _store_cached_analysis(key: str, payload: dict) -> None:
 async def _run_ai_pipeline(
     extracted_text: str,
     job_description: str | None,
-    request: Request,
 ) -> dict:
     skill_start = time.perf_counter()
     extracted_skills = extract_skills(extracted_text)
@@ -125,46 +124,35 @@ async def _run_ai_pipeline(
     )
     match_elapsed = time.perf_counter() - match_start
 
-    if await request.is_disconnected():
-        logger.warning("Client disconnected after semantic matching; skipping Ollama call.")
-        llm_result = RecommendationResult(
+    rec_start = time.perf_counter()
+    try:
+        rec_result = generate_recommendations(
+            resume_text=extracted_text,
+            job_description=job_description,
+            matched_skills=job_match.matched_skills,
+            missing_skills=job_match.missing_skills,
+            match_score=job_match.match_score,
+            semantic_score=job_match.semantic_score,
+            overall_score=job_match.overall_score,
+            related_skills=job_match.related_skills,
+            requirements=job_match.requirements,
+        )
+    except Exception as exc:
+        logger.warning("Unexpected recommendation failure: %s", exc)
+        rec_result = RecommendationResult(
             recommendations=[],
             available=False,
-            status="skipped",
-            message="Request disconnected before LLM recommendations ran.",
+            status="unavailable",
+            message="Recommendations are temporarily unavailable.",
         )
-        llm_elapsed = 0.0
-    else:
-        llm_start = time.perf_counter()
-        try:
-            llm_result = await run_in_threadpool(
-                generate_recommendations,
-                resume_text=extracted_text,
-                job_description=job_description,
-                matched_skills=job_match.matched_skills,
-                missing_skills=job_match.missing_skills,
-                match_score=job_match.match_score,
-                semantic_score=job_match.semantic_score,
-                overall_score=job_match.overall_score,
-                related_skills=job_match.related_skills,
-                requirements=job_match.requirements,
-            )
-        except Exception as exc:
-            logger.warning("Unexpected LLM recommendation failure: %s", exc)
-            llm_result = RecommendationResult(
-                recommendations=[],
-                available=False,
-                status="unavailable",
-                message="AI recommendations are temporarily unavailable.",
-            )
-        llm_elapsed = time.perf_counter() - llm_start
+    rec_elapsed = time.perf_counter() - rec_start
 
     logger.info(
-        "AI pipeline timings: skills=%.3fs, matching=%.2fs, llm=%.2fs (status=%s)",
+        "AI pipeline timings: skills=%.3fs, matching=%.2fs, recommendations=%.4fs (status=%s)",
         skill_elapsed,
         match_elapsed,
-        llm_elapsed,
-        llm_result.status,
+        rec_elapsed,
+        rec_result.status,
     )
 
     return {
@@ -182,18 +170,18 @@ async def _run_ai_pipeline(
         "job_skill_count": job_match.job_skill_count,
         "related_skills": job_match.related_skills,
         "requirements": job_match.requirements,
-        "recommendations": llm_result.recommendations,
-        "recommendations_available": llm_result.available,
-        "recommendations_status": llm_result.status,
-        "recommendations_message": llm_result.message,
-        "recommendation_model": llm_result.model,
+        "recommendations": rec_result.recommendations,
+        "recommendations_available": rec_result.available,
+        "recommendations_status": rec_result.status,
+        "recommendations_message": rec_result.message,
+        "recommendation_model": rec_result.model,
     }
 
 
 @router.post(
     "/parse",
     response_model=ResumeParseResponse,
-    summary="Extract text, technical skills, semantic match, and LLM recommendations from a PDF resume",
+    summary="Extract text, technical skills, semantic match, and recommendations from a PDF resume",
 )
 async def parse_resume(
     request: Request,
@@ -238,7 +226,7 @@ async def parse_resume(
             future: asyncio.Future = loop.create_future()
             _inflight_analyses[cache_key] = future
             try:
-                analysis = await _run_ai_pipeline(parsed.extracted_text, job_description, request)
+                analysis = await _run_ai_pipeline(parsed.extracted_text, job_description)
                 if not history_enabled() or user_id is None:
                     analysis = {**analysis, "analysis_id": None, "created_at": None}
                 else:

@@ -225,9 +225,9 @@ def _requirements_for(resume: str) -> dict:
     return evaluate_requirements(PRODUCT_DESIGNER_JD, resume, extract_skills(resume).skills)
 
 
-def test_prompt_lists_requirement_gaps_by_priority_and_targets_a_must_have():
+def test_recommendations_prioritize_mandatory_gaps_over_nice_to_have():
     requirements = _requirements_for(HTML_CSS_RESUME)
-    prompt = rs._build_prompt(
+    result = rs.generate_recommendations(
         HTML_CSS_RESUME,
         PRODUCT_DESIGNER_JD,
         {"Programming Languages": ["HTML", "CSS"]},
@@ -237,46 +237,23 @@ def test_prompt_lists_requirement_gaps_by_priority_and_targets_a_must_have():
         None,
         requirements=requirements,
     )
-    assert "Must-have requirements the resume does NOT show: Product Design, Journey Mapping, Design Systems, Prototyping, Figma, Portfolio, Usability Testing" in prompt
-    assert "Nice-to-have requirements the resume does NOT show: Accessibility" in prompt
-    assert "cannot be verified from the resume (never claim them): 3+ years of product design experience, Communication" in prompt
-    # The learning bullet targets a must-have, never the nice-to-have Accessibility.
-    assert "start with 'Learn Product Design'" in prompt
-    assert "No generic advice" in prompt
+    assert result.available is True
+    assert any(rec.startswith("Build a design portfolio") for rec in result.recommendations)
+    assert any("Product Design" in rec for rec in result.recommendations)
+    assert not any(rec.startswith("Consider gaining familiarity with nice-to-have") for rec in result.recommendations)
 
 
-def test_missing_portfolio_gets_a_build_rule_when_no_skill_is_missing():
+def test_missing_portfolio_produces_design_portfolio_recommendation_when_no_skill_is_missing():
     resume = DESIGNER_RESUME.replace("Portfolio: alexmorgan.design (case studies of shipped products).\n", "")
     requirements = _requirements_for(resume)
     assert _by_label(requirements)["Portfolio"]["status"] == "missing"
-    prompt = rs._build_prompt(resume, PRODUCT_DESIGNER_JD, {}, {}, 100.0, None, None, requirements=requirements)
-    # A design role asks for a design portfolio showing the design process, not any portfolio.
-    assert "start with 'Build a design portfolio'" in prompt
+    result = rs.generate_recommendations(resume, PRODUCT_DESIGNER_JD, {}, {}, 100.0, None, None, requirements=requirements)
+    # A design role asks for a design portfolio showing the design process, not a generic portfolio.
+    assert any(rec.startswith("Build a design portfolio") for rec in result.recommendations)
 
 
-def _fake_ollama(monkeypatch, response: str):
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return json.dumps({"done_reason": "stop", "response": response}).encode("utf-8")
-
-    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", lambda request, timeout=0: _Response())
-
-
-def test_recommendations_must_come_from_requirements_or_resume_evidence(monkeypatch):
+def test_recommendations_must_come_from_requirements_or_resume_evidence():
     requirements = _requirements_for(HTML_CSS_RESUME)
-    _fake_ollama(
-        monkeypatch,
-        "- Learn Figma by redesigning one of your HTML and CSS landing pages as a clickable prototype.\n"
-        "- Tailor your resume to the role and keep it to one page with strong action verbs.\n"
-        "- Add your portfolio link to the top of your resume so recruiters can see your work.\n"
-        "- Create a portfolio with two case studies from the landing pages you launched, showing before and after.\n",
-    )
     result = rs.generate_recommendations(
         resume_text=HTML_CSS_RESUME,
         job_description=PRODUCT_DESIGNER_JD,
@@ -284,14 +261,12 @@ def test_recommendations_must_come_from_requirements_or_resume_evidence(monkeypa
         missing_skills={"Design & UX": ["Figma", "Prototyping"]},
         requirements=requirements,
     )
-    assert result.recommendations == [
-        "Learn Figma by redesigning one of your HTML and CSS landing pages as a clickable prototype.",
-        "Create a portfolio with two case studies from the landing pages you launched, showing before and after.",
-    ]
-    # Generic advice and a claimed (missing) portfolio are rejected, and nothing is invented to fill the gap.
-    assert "not tied to a job requirement or resume evidence" in result.message
-    assert "implied experience with a missing skill" in result.message
-    assert "2 of 3" in result.message
+    assert result.available is True
+    assert result.status == "available"
+    assert any(rec.startswith("Build a design portfolio") for rec in result.recommendations)
+    assert any("Figma" in rec or "Prototyping" in rec for rec in result.recommendations)
+    assert len(result.recommendations) == 3
+    assert not any("Highlight your Figma" in rec or "Highlight your Prototyping" in rec for rec in result.recommendations)
 
 
 # --------------------------------------------------------------------------- API and history privacy
@@ -309,7 +284,6 @@ def _make_pdf(text: str) -> bytes:
 
 def test_parse_endpoint_returns_requirements_and_history_does_not_store_jd_lines(monkeypatch, isolated_test_database):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
-    _fake_ollama(monkeypatch, "")
     client = TestClient(app)
     auth = client.post(
         "/api/auth/register",

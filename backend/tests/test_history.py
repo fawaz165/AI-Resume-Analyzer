@@ -39,35 +39,9 @@ class FakeHistoryEmbeddingModel:
         return np.vstack(vectors)
 
 
-class _FakeHttpResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def read(self) -> bytes:
-        return self._raw
-
-
 @pytest.fixture(autouse=True)
 def mock_ai_services(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", FakeHistoryEmbeddingModel)
-    monkeypatch.setattr(
-        "app.services.recommendation_service.urllib.request.urlopen",
-        lambda req, timeout=150.0: _FakeHttpResponse(
-            {
-                "response": (
-                    "- Highlight your Python and FastAPI backend API experience.\n"
-                    "- Emphasize your PostgreSQL schema design skills.\n"
-                    "- Note willingness to ramp up on Docker container workflows."
-                )
-            }
-        ),
-    )
 
 
 def _make_pdf(text: str) -> bytes:
@@ -468,7 +442,7 @@ def test_postgresql_adapter_migrates_persists_and_never_discards_records(monkeyp
             recommendations_available=True,
             recommendations_status="available",
             recommendations_message=None,
-            recommendation_model="deepseek-r1:1.5b",
+            recommendation_model="rule-based-v1",
         )
         items, total = history_db.list_analysis_records(user_id=pg_user["id"])
         assert total == 1

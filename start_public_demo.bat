@@ -39,10 +39,6 @@ rem Define environment variables directly inside this process before launching U
 set "FRONTEND_ORIGIN="
 set "CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app,http://127.0.0.1:5173,http://localhost:5173"
 set "HISTORY_ENABLED=true"
-set "OLLAMA_THINK=true"
-set "OLLAMA_MAX_ATTEMPTS=2"
-set "OLLAMA_NUM_PREDICT=1024"
-set "OLLAMA_TIMEOUT_SECONDS=120"
 
 echo ============================================================
 echo          ResumeAI Public Demo Backend Launcher
@@ -50,10 +46,6 @@ echo ============================================================
 echo Bind Address:           http://%HOST%:%PORT%
 echo CORS_ORIGINS:           %CORS_ORIGINS%
 echo HISTORY_ENABLED:        %HISTORY_ENABLED%
-echo OLLAMA_THINK:           %OLLAMA_THINK%
-echo OLLAMA_MAX_ATTEMPTS:    %OLLAMA_MAX_ATTEMPTS%
-echo OLLAMA_NUM_PREDICT:     %OLLAMA_NUM_PREDICT%
-echo OLLAMA_TIMEOUT_SECONDS: %OLLAMA_TIMEOUT_SECONDS%
 echo ============================================================
 echo Starting Uvicorn in this process (press Ctrl+C to stop)...
 echo.

@@ -1,7 +1,6 @@
 """Regression tests for the final quality pass: related skills, recommendation honesty, privacy,
 Unicode extraction, history insights and schema migration."""
 from io import BytesIO
-import json
 import sqlite3
 
 import numpy as np
@@ -28,29 +27,6 @@ class _FakeEmbeddingModel:
 
     def encode(self, chunks):
         return np.vstack([np.array([float("python" in c.lower()), 1.0]) for c in chunks])
-
-
-class _FakeHttpResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def read(self) -> bytes:
-        return self._raw
-
-
-def _fake_ollama(monkeypatch, payload: dict, captured: dict | None = None):
-    def fake_urlopen(request, timeout=150.0):
-        if captured is not None:
-            captured["payload"] = json.loads(request.data.decode("utf-8"))
-        return _FakeHttpResponse(payload)
-
-    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fake_urlopen)
 
 
 def _make_pdf(text: str) -> bytes:
@@ -96,105 +72,29 @@ def test_find_related_evidence_handles_empty_inputs():
 MISSING = {"DevOps": ["Docker", "Kubernetes"], "AI & Machine Learning": ["Machine Learning"]}
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Highlight your Kubernetes experience in the summary to match the role.",
-        "Emphasize your Docker container work across your backend projects.",
-        "Showcase your machine learning background in the projects section.",
-    ],
-)
-def test_lines_implying_experience_with_missing_skills_are_rejected(line):
-    analysis = rs.analyze_llm_output(f"- {line}", missing_skills=MISSING)
-    assert analysis.recommendations == []
-    assert analysis.dropped == {"implies_missing_experience": 1}
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Learn Kubernetes by deploying a small containerized FastAPI service to a local cluster.",
-        "Build a Docker-based side project and document the setup in your GitHub README.",
-        "Take a short Machine Learning course and add a small prediction project to your resume.",
-        "Ramp up on Docker by containerizing one of your existing React projects this month.",
-    ],
-)
-def test_learning_or_project_advice_for_missing_skills_is_kept(line):
-    assert rs.analyze_llm_output(f"- {line}", missing_skills=MISSING).recommendations == [line]
-
-
-def test_related_evidence_framing_is_allowed_but_unrelated_claim_is_not():
-    related = {"Machine Learning": ["XGBoost"]}
-    ok = "Present your XGBoost churn model as applied machine learning experience in your summary."
-    bad = "Present your machine learning experience prominently in your summary section."
-    analysis = rs.analyze_llm_output(f"- {ok}\n- {bad}", missing_skills=MISSING, related_skills=related)
-    assert analysis.recommendations == [ok]
-    assert analysis.dropped == {"implies_missing_experience": 1}
-
-
-def test_fewer_than_three_valid_recommendations_are_not_padded_and_reason_is_reported(monkeypatch):
-    _fake_ollama(monkeypatch, {
-        "done_reason": "stop",
-        "response": (
-            "- Quantify the impact of your FastAPI services with latency and uptime numbers.\n"
-            "- Highlight your Kubernetes experience to the hiring manager.\n"
-            "- Missing skill: Docker.\n"
-        ),
-    })
+def test_missing_skills_are_framed_as_learning_gaps_never_claimed_experience():
     result = rs.generate_recommendations(
-        resume_text="Python FastAPI developer.",
-        job_description="Need Python, FastAPI, Docker and Kubernetes.",
-        matched_skills={"Programming Languages": ["Python"]},
+        resume_text="Python FastAPI developer with PostgreSQL experience.",
+        job_description="Need Python, FastAPI, Docker, Kubernetes, and Machine Learning.",
+        matched_skills={"Programming Languages": ["Python"], "Frameworks": ["FastAPI"]},
         missing_skills=MISSING,
+        match_score=40.0,
     )
     assert result.status == "available"
-    assert result.recommendations == ["Quantify the impact of your FastAPI services with latency and uptime numbers."]
-    assert "1 of 3" in result.message
-    assert "implied experience with a missing skill" in result.message
-    assert "unfinished or too short" in result.message
+    assert result.model == rs.RECOMMENDATION_ENGINE_NAME
+    assert any(rec.startswith("Learn Docker") for rec in result.recommendations)
+    assert not any("your Docker" in rec or "your Kubernetes" in rec or "your Machine Learning" in rec for rec in result.recommendations)
 
 
-def test_reasoning_only_truncation_reports_incomplete(monkeypatch):
-    _fake_ollama(monkeypatch, {"done_reason": "length", "response": "", "thinking": "Let me think about the resume..."})
-    result = rs.generate_recommendations(resume_text="Python developer.", job_description="Need Python and Docker.")
-    assert result.status == "incomplete"
-    assert result.recommendations == []
-    assert "reasoning" in result.message
-
-
-def test_request_enables_think_mode_and_can_be_disabled(monkeypatch):
-    captured: dict = {}
-    _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""}, captured)
-    rs.generate_recommendations(resume_text="Python developer.", job_description="Need Python.")
-    assert captured["payload"]["think"] is True
-    assert captured["payload"]["options"]["num_predict"] == 1024
-
-    monkeypatch.setenv("OLLAMA_THINK", "false")
-    rs.generate_recommendations(resume_text="Python developer.", job_description="Need Python.")
-    assert captured["payload"]["think"] is False
-
-
-def test_prompt_separates_existing_and_missing_skills_and_redacts_contact_details(monkeypatch):
-    captured: dict = {}
-    _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""}, captured)
-    rs.generate_recommendations(
-        resume_text=(
-            "Alex Sample | alex.sample@example.com | +1 (555) 123-4567 | linkedin.com/in/alex-sample\n"
-            "Python developer 2019 - 2023, FastAPI."
-        ),
-        job_description="Contact jobs@example.org. Need Python, Docker.",
+def test_related_evidence_is_framed_without_claiming_missing_skill():
+    result = rs.generate_recommendations(
+        resume_text="Python developer building XGBoost churn models.",
+        job_description="Need Python, Docker, and Machine Learning.",
         matched_skills={"Programming Languages": ["Python"]},
-        missing_skills={"DevOps": ["Docker"]},
-        related_skills={},
+        missing_skills={"DevOps": ["Docker"], "AI & Machine Learning": ["Machine Learning"]},
+        related_skills={"Machine Learning": ["XGBoost"]},
     )
-    prompt = captured["payload"]["prompt"]
-    assert "SHOWS (job requirements already met): Python" in prompt
-    assert "does NOT show (1): Docker" in prompt
-    assert "start with 'Learn Docker'" in prompt
-    for secret in ("alex.sample@example.com", "555", "linkedin.com/in/alex-sample", "jobs@example.org"):
-        assert secret not in prompt
-    assert "[email]" in prompt and "[phone]" in prompt and "[profile link]" in prompt
-    assert "2019 - 2023" in prompt
+    assert any("XGBoost" in rec and "transferable foundations" in rec and "without overstating direct proficiency" in rec for rec in result.recommendations)
 
 
 # --------------------------------------------------------------------------- privacy helper
@@ -292,7 +192,6 @@ def _register_headers(email: str = "quality@example.com") -> tuple[dict[str, str
 
 def test_parse_endpoint_returns_extraction_fields(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
-    _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""})
     headers, user_id = _register_headers("extract@example.com")
     response = client.post(
         "/api/resumes/parse",
@@ -369,7 +268,6 @@ def test_aggregate_insights_computes_averages_strengths_gaps_and_trend():
 
 def test_insights_endpoint_reads_saved_history(monkeypatch):
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
-    _fake_ollama(monkeypatch, {"done_reason": "stop", "response": ""})
     headers, _ = _register_headers("insights@example.com")
     empty = client.get("/api/history/insights", headers=headers)
     assert empty.status_code == 200 and empty.json()["total_analyses"] == 0
@@ -429,293 +327,20 @@ def test_existing_database_without_related_skills_column_is_migrated(isolated_te
     assert get_analysis_record(saved["analysis_id"], user_id="user-1")["related_skills"] == {"Machine Learning": ["XGBoost"]}
 
 
-def test_lines_repeating_prompt_instructions_are_rejected():
-    raw = (
-        "- To address the gap, tell the candidate to learn Redis and AWS with an example project.\n"
-        "- Bullet 2: learn Docker by building a small project.\n"
-        "- Learn Redis by adding a caching layer to one of your existing FastAPI projects.\n"
-    )
-    analysis = rs.analyze_llm_output(raw, missing_skills={"Databases": ["Redis"], "Cloud": ["AWS"], "DevOps": ["Docker"]})
-    # "Bullet 2:" is a label and is stripped; "tell the candidate" repeats the prompt and is rejected.
-    assert analysis.recommendations == [
-        "learn Docker by building a small project.",
-        "Learn Redis by adding a caching layer to one of your existing FastAPI projects.",
-    ]
-    assert analysis.dropped == {"instruction_echo": 1}
-
-
-def test_near_copies_of_resume_lines_are_rejected():
-    resume = "Data analyst. Skills: Python, Pandas, XGBoost churn model, SQL, Git. Built dashboards and REST APIs."
-    raw = (
-        "- Data analyst. Skills: Python, Pandas, XGBoost, SQL, Git. Built dashboards and REST APIs.\n"
-        "- Learn Docker by containerizing the REST APIs behind your existing dashboards.\n"
-    )
-    analysis = rs.analyze_llm_output(raw, source_texts=(resume,), missing_skills={"DevOps": ["Docker"]})
-    assert analysis.recommendations == ["Learn Docker by containerizing the REST APIs behind your existing dashboards."]
-    assert analysis.dropped == {"echo": 1}
-
-
-def test_prompt_has_no_third_person_instruction_to_copy():
-    prompt = rs._build_prompt("Python developer.", "Need Python and Docker.", {"P": ["Python"]}, {"D": ["Docker"]}, 50.0, None, None)
-    assert "the candidate" not in prompt
-    assert "start with 'Learn Docker'" in prompt
-
-
-def test_restated_prompt_instructions_are_rejected(monkeypatch):
-    _fake_ollama(monkeypatch, {
-        "done_reason": "stop",
-        "response": (
-            "- Reword your resume summary or project descriptions for this role, using only skills you already show.\n"
-            "- Learn Docker by containerizing your FastAPI service and documenting the setup.\n"
-        ),
-    })
+def test_rule_based_recommendations_prioritize_uncovered_missing_skill_over_related_gap():
     result = rs.generate_recommendations(
-        resume_text="Python FastAPI developer.",
-        job_description="Need Python, FastAPI and Docker.",
-        matched_skills={"Programming Languages": ["Python"]},
-        missing_skills={"DevOps": ["Docker"]},
-    )
-    assert result.recommendations == ["Learn Docker by containerizing your FastAPI service and documenting the setup."]
-    assert "copied from the resume, job description or prompt" in result.message
-
-
-# --------------------------------------------------------------------------- concise recommendations and retries
-
-
-def _sequenced_ollama(monkeypatch, responses: list, calls: list | None = None):
-    """Fake Ollama that returns the given responses in order (an Exception instance is raised)."""
-    queue = list(responses)
-
-    def fake_urlopen(request, timeout=150.0):
-        body = json.loads(request.data.decode("utf-8"))
-        if calls is not None:
-            calls.append({"temperature": body["options"]["temperature"], "timeout": timeout})
-        item = queue.pop(0) if len(queue) > 1 else queue[0]
-        if isinstance(item, Exception):
-            raise item
-        return _FakeHttpResponse(item)
-
-    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", fake_urlopen)
-
-
-def _bullets(*lines: str) -> dict:
-    return {"done_reason": "stop", "response": "\n".join(f"- {line}" for line in lines)}
-
-
-GOOD_1 = "Quantify your FastAPI work by adding request latency and uptime numbers to your backend project bullet."
-GOOD_2 = "Learn Docker by containerizing your FastAPI project and documenting the build steps in its README."
-GOOD_3 = "Rewrite your summary to open with Python API development, naming your FastAPI and PostgreSQL projects."
-
-
-def _generate():
-    return rs.generate_recommendations(
-        resume_text="Python FastAPI developer. Built REST APIs on PostgreSQL.",
-        job_description="Need Python, FastAPI, PostgreSQL and Docker.",
-        matched_skills={"Programming Languages": ["Python"], "Frameworks": ["FastAPI"]},
-        missing_skills={"DevOps": ["Docker"]},
-    )
-
-
-def test_count_sentences_ignores_dots_in_names_and_abbreviations():
-    assert rs.count_sentences("Learn Node.js, e.g. with Express. Build one API.") == 2
-    assert rs.count_sentences("Use Vue.js vs. React for a small dashboard.") == 1
-    assert rs.count_sentences("One. Two. Three.") == 3
-
-
-@pytest.mark.parametrize(
-    "line, reason",
-    [
-        ("Learn Docker now. Containerize your API. Then write a README. Then publish it.", "too_long"),
-        (
-            "Learn Docker by containerizing your FastAPI project and then writing a detailed README that explains "
-            "every build step, every environment variable, every volume and every port so that recruiters, reviewers "
-            "and hiring managers can clone it and run the whole thing locally.",
-            "too_long",
-        ),
-        ("Show your React and Node.js skills in a clear and relevant way.", "vague"),
-        ("Present your Python projects in a concise and effective manner.", "vague"),
-    ],
-)
-def test_long_or_vague_recommendations_are_rejected(line, reason):
-    analysis = rs.analyze_llm_output(f"- {line}", missing_skills={"DevOps": ["Docker"]})
-    assert analysis.recommendations == []
-    assert analysis.dropped == {reason: 1}
-
-
-def test_two_short_sentences_are_allowed():
-    line = "Learn Docker by containerizing your FastAPI project. Add the Dockerfile and run steps to its README."
-    assert rs.analyze_llm_output(f"- {line}", missing_skills={"DevOps": ["Docker"]}).recommendations == [line]
-
-
-def test_near_duplicates_of_earlier_recommendations_are_rejected():
-    analysis = rs.analyze_llm_output(
-        "- Learn Docker by containerizing your FastAPI project and documenting the build steps in the README.\n"
-        f"- {GOOD_3}",
-        missing_skills={"DevOps": ["Docker"]},
-        already_kept=[GOOD_1, GOOD_2],
-    )
-    assert analysis.recommendations == [GOOD_3]
-    assert analysis.dropped == {"duplicate": 1}
-
-
-def test_retry_collects_exactly_three_real_recommendations(monkeypatch):
-    calls: list = []
-    _sequenced_ollama(
-        monkeypatch,
-        [
-            _bullets(GOOD_1, "Highlight your Docker experience in the summary.", GOOD_2),
-            _bullets(GOOD_2, GOOD_3, "Show your Python skills in a clear and relevant way."),
-        ],
-        calls,
-    )
-    result = _generate()
-    assert result.status == "available"
-    assert result.recommendations == [GOOD_1, GOOD_2, GOOD_3]
-    assert result.message is None
-    # Two real generations; the second one used a higher temperature for variety.
-    assert [call["temperature"] for call in calls] == [0.3, 0.5]
-
-
-def test_retry_stops_after_first_attempt_when_three_pass(monkeypatch):
-    calls: list = []
-    _sequenced_ollama(monkeypatch, [_bullets(GOOD_1, GOOD_2, GOOD_3)], calls)
-    assert _generate().recommendations == [GOOD_1, GOOD_2, GOOD_3]
-    assert len(calls) == 1
-
-
-def test_retry_is_bounded_and_never_pads(monkeypatch):
-    calls: list = []
-    _sequenced_ollama(monkeypatch, [_bullets(GOOD_1, "Highlight your Docker experience in the summary.")], calls)
-    result = _generate()
-    assert len(calls) == rs.DEFAULT_OLLAMA_MAX_ATTEMPTS == 3
-    assert result.recommendations == [GOOD_1]
-    assert "1 of 3" in result.message and "across 3 attempts" in result.message
-    assert "Missing recommendations are not filled in automatically" in result.message
-
-
-def test_retry_failure_keeps_earlier_valid_recommendations(monkeypatch):
-    import socket
-
-    _sequenced_ollama(monkeypatch, [_bullets(GOOD_1, GOOD_2), socket.timeout("timed out")])
-    result = _generate()
-    assert result.status == "available"
-    assert result.recommendations == [GOOD_1, GOOD_2]
-    assert "2 of 3" in result.message
-
-
-def test_retries_share_one_time_budget(monkeypatch):
-    calls: list = []
-    monkeypatch.setenv("OLLAMA_TIMEOUT_SECONDS", "100")
-    _sequenced_ollama(monkeypatch, [_bullets(GOOD_1)], calls)
-    _generate()
-    assert calls[0]["timeout"] == 100.0
-    assert all(call["timeout"] <= 100.0 for call in calls[1:])
-
-
-def test_retry_attempts_can_be_configured(monkeypatch):
-    calls: list = []
-    monkeypatch.setenv("OLLAMA_MAX_ATTEMPTS", "1")
-    _sequenced_ollama(monkeypatch, [_bullets(GOOD_1)], calls)
-    result = _generate()
-    assert len(calls) == 1
-    assert "1 of 3" in result.message and "attempts" not in result.message
-
-
-def test_gap_bullet_focuses_on_one_missing_skill_without_related_evidence():
-    prompt = rs._build_prompt(
         "Python developer with XGBoost models.",
         "Need Python, Machine Learning, Docker and Kubernetes.",
-        {"P": ["Python"]},
-        {"AI": ["Machine Learning"], "DevOps": ["Docker", "Kubernetes"]},
+        {"Programming Languages": ["Python"]},
+        {"AI & Machine Learning": ["Machine Learning"], "DevOps": ["Docker", "Kubernetes"]},
         25.0,
         None,
         None,
         related_skills={"Machine Learning": ["XGBoost"]},
     )
-    assert "start with 'Learn Docker'" in prompt
-    assert "You do not have Docker yet" in prompt
-    assert "one or two short sentences, at most 35 words" in prompt
+    assert any(rec.startswith("Learn Docker") for rec in result.recommendations)
+    assert any("XGBoost" in rec for rec in result.recommendations)
 
 
 def test_redaction_handles_parenthesised_country_codes():
     assert redact_contact_info("(+91) 9876543210 | +1 (555) 123-4567 | 2019 - 2023") == "[phone] | [phone] | 2019 - 2023"
-
-
-@pytest.mark.parametrize(
-    "raw, expected",
-    [
-        ("- First bullet: Add latency numbers to your FastAPI project description.", "Add latency numbers to your FastAPI project description."),
-        ("- **Third recommendation:** Rename your summary to lead with Python APIs.", "Rename your summary to lead with Python APIs."),
-        ("- 2nd tip - Link your GitHub repository next to each project title.", "Link your GitHub repository next to each project title."),
-    ],
-)
-def test_ordinal_line_labels_are_stripped(raw, expected):
-    assert rs.analyze_llm_output(raw).recommendations == [expected]
-
-
-def test_questions_are_not_accepted_as_recommendations():
-    raw = (
-        "- How can you use your Python skills to demonstrate your churn model built with XGBoost?\n"
-        "- How can the resume present XGBoost for a churn model? Use it in a churn prediction model.\n"
-        "- Add the churn model's accuracy and dataset size to your XGBoost project bullet.\n"
-    )
-    analysis = rs.analyze_llm_output(raw)
-    assert analysis.recommendations == ["Add the churn model's accuracy and dataset size to your XGBoost project bullet."]
-    assert analysis.dropped == {"question": 2}
-
-
-def test_heading_style_lines_and_prompt_phrases_are_rejected():
-    raw = (
-        "- How to present React and Python for web applications, using them to build scalable apps.\n"
-        "- Rewrite your summary to focus on React and Node.js, avoiding generic advice.\n"
-        "- Learn Docker by containerizing your Node.js and React portfolio app and adding run steps to its README.\n"
-    )
-    analysis = rs.analyze_llm_output(raw, missing_skills={"DevOps": ["Docker"]})
-    assert analysis.recommendations == [
-        "Learn Docker by containerizing your Node.js and React portfolio app and adding run steps to its README."
-    ]
-    assert analysis.dropped == {"question": 1, "instruction_echo": 1}
-
-
-def test_only_one_learning_recommendation_per_skill():
-    raw = (
-        "- Learn Redis by adding a cache to your FastAPI project and measuring the response-time change.\n"
-        "- Learn Redis, developing a small project to store user sessions using Redis.\n"
-        "- Learn Docker by containerizing your FastAPI project and documenting the build steps.\n"
-    )
-    analysis = rs.analyze_llm_output(raw, missing_skills={"Databases": ["Redis"], "DevOps": ["Docker"]})
-    assert [line.split()[1] for line in analysis.recommendations] == ["Redis", "Docker"]
-    assert analysis.dropped == {"duplicate": 1}
-    # Also across retry attempts.
-    again = rs.analyze_llm_output(
-        "- Learn Redis: build a leaderboard with sorted sets.",
-        missing_skills={"Databases": ["Redis"]},
-        already_kept=analysis.recommendations,
-    )
-    assert again.recommendations == [] and again.dropped == {"duplicate": 1}
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        'Start with "Learn AWS" and name a small project to learn AWS, such as setting up a database.',
-        "Learn AWS and name one small, specific project you could build with it.",
-        "Highlight how they can present their Python skills in a project that uses XGBoost.",
-        "I can learn Docker and a project (To-Do web application) that could be scaled using Docker.",
-        "Start with 'Learn Docker' and name one small, specific project you could build with it: a Node.js API.",
-        "I demonstrated expertise in building a containerized service with Docker and CI/CD tools.",
-        "Use Python for data analysis and show how I can learn Docker and AWS to enhance my skills.",
-    ],
-)
-def test_restated_prompt_or_third_person_lines_are_rejected(line):
-    analysis = rs.analyze_llm_output(f"- {line}", missing_skills={"Cloud": ["AWS"]})
-    assert analysis.recommendations == []
-    assert analysis.dropped == {"instruction_echo": 1}
-
-
-def test_doubled_list_markers_are_stripped():
-    raw = "- - Learn Redis by caching API responses in your FastAPI project.\n1. - Add uptime numbers to your FastAPI project."
-    assert rs.analyze_llm_output(raw).recommendations == [
-        "Learn Redis by caching API responses in your FastAPI project.",
-        "Add uptime numbers to your FastAPI project.",
-    ]

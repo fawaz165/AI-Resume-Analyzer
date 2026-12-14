@@ -16,9 +16,6 @@ $BackendHost = '127.0.0.1'
 $BackendPort = 8000
 $BackendHealthUrl = "http://${BackendHost}:${BackendPort}/api/health"
 $FrontendPort = 5173
-$OllamaUrl = 'http://127.0.0.1:11434'
-$OllamaTagsUrl = "${OllamaUrl}/api/tags"
-$OllamaModel = 'deepseek-r1:1.5b'
 $NgrokApiUrl = 'http://127.0.0.1:4040/api/tunnels'
 $DefaultNgrokDomain = 'negation-cotton-drew.ngrok-free.dev'
 
@@ -101,54 +98,6 @@ function Find-ExecutableFromCandidates {
     return $null
 }
 
-function Ensure-OllamaRunning {
-    param([Net.Http.HttpClient]$Client)
-    $tags = Get-HttpBody -Client $Client -Url $OllamaTagsUrl
-    if ($null -ne $tags) {
-        Write-Log "Ollama already running at $OllamaUrl."
-        return $true
-    }
-
-    $existing = Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($existing) {
-        Write-Log "Ollama process already present; waiting for API readiness..."
-    } else {
-        $appExe = Find-ExecutableFromCandidates -CommandName 'ollama app.exe' -CandidatePaths @(
-            $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe' }),
-            $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Ollama\ollama app.exe' })
-        )
-        $cliExe = Find-ExecutableFromCandidates -CommandName 'ollama.exe' -CandidatePaths @(
-            $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe' }),
-            $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'Ollama\ollama.exe' })
-        )
-        if ($appExe) {
-            Write-Log "Starting Ollama app..."
-            Start-Process -FilePath $appExe -WindowStyle Hidden | Out-Null
-        } elseif ($cliExe) {
-            Write-Log "Starting Ollama CLI server..."
-            Start-Process -FilePath $cliExe -ArgumentList 'serve' -WindowStyle Hidden | Out-Null
-        } else {
-            Write-Log 'Ollama executable was not found. AI recommendations may be unavailable.' 'WARN'
-            return $false
-        }
-    }
-
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($clock.Elapsed.TotalSeconds -lt 60) {
-        $tags = Get-HttpBody -Client $Client -Url $OllamaTagsUrl
-        if ($null -ne $tags) {
-            Write-Log "Ollama API became ready in $([math]::Round($clock.Elapsed.TotalSeconds, 1))s."
-            if ($tags -notmatch [regex]::Escape($OllamaModel)) {
-                Write-Log "Model '$OllamaModel' was not found in /api/tags. Run: ollama pull $OllamaModel" 'WARN'
-            }
-            return $true
-        }
-        Start-Sleep -Milliseconds 500
-    }
-    Write-Log "Timed out waiting for Ollama API at $OllamaUrl." 'WARN'
-    return $false
-}
-
 function Ensure-BackendRunning {
     param([Net.Http.HttpClient]$Client)
     if (!(Test-Path -LiteralPath (Join-Path $BackendDir 'app\main.py'))) {
@@ -177,14 +126,9 @@ function Ensure-BackendRunning {
     $env:FRONTEND_ORIGIN = ''
     $env:CORS_ORIGINS = $expectedCors
     $env:HISTORY_ENABLED = 'true'
-    $env:OLLAMA_BASE_URL = $OllamaUrl
-    $env:OLLAMA_THINK = 'true'
-    $env:OLLAMA_MAX_ATTEMPTS = '2'
-    $env:OLLAMA_NUM_PREDICT = '1024'
-    $env:OLLAMA_TIMEOUT_SECONDS = '120'
 
     Write-Log "Starting FastAPI backend on http://${BackendHost}:${BackendPort}..."
-    Write-Log "Configured CORS_ORIGINS=$expectedCors | HISTORY_ENABLED=true | OLLAMA_THINK=true | OLLAMA_MAX_ATTEMPTS=2 | OLLAMA_NUM_PREDICT=1024 | OLLAMA_TIMEOUT_SECONDS=120"
+    Write-Log "Configured CORS_ORIGINS=$expectedCors | HISTORY_ENABLED=true"
 
     $backendOut = Join-Path $LogDir 'backend-stdout.log'
     $backendErr = Join-Path $LogDir 'backend-stderr.log'
@@ -374,7 +318,6 @@ try {
     $httpClient = New-NoProxyHttpClient -TimeoutMs 10000
     try {
         Write-Log '=== ResumeAI AutoStart sequence initiated ==='
-        $ollamaOk = Ensure-OllamaRunning -Client $httpClient
         $backendOk = Ensure-BackendRunning -Client $httpClient
         $frontendOk = Ensure-FrontendRunning -Client $httpClient
         $ngrokPublicUrl = Ensure-NgrokRunning -Client $httpClient
@@ -390,7 +333,7 @@ try {
                     Write-Log "Skipping automatic launch of $PublicFrontendUrl because the ngrok tunnel is not active yet." 'WARN'
                 }
             }
-            Write-Log "=== ResumeAI AutoStart finished cleanly (OllamaReady=$ollamaOk, Tunnel=$ngrokPublicUrl) ==="
+            Write-Log "=== ResumeAI AutoStart finished cleanly (Tunnel=$ngrokPublicUrl) ==="
             exit 0
         }
     } finally {

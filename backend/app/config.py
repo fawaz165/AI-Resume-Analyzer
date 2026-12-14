@@ -26,7 +26,15 @@ def is_production_env() -> bool:
         return False
     return any(
         bool(os.getenv(var, "").strip())
-        for var in ("RENDER", "RENDER_SERVICE_ID", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME")
+        for var in (
+            "K_SERVICE",
+            "K_REVISION",
+            "CLOUD_RUN_JOB",
+            "RENDER",
+            "RENDER_SERVICE_ID",
+            "RAILWAY_ENVIRONMENT",
+            "FLY_APP_NAME",
+        )
     )
 
 

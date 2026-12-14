@@ -24,7 +24,6 @@ from app.routes.health import router as health_router
 from app.routes.history import router as history_router
 from app.routes.resumes import router as resumes_router
 from app.services.job_matcher import preload_embedding_model
-from app.services.recommendation_service import is_ollama_configured
 
 if not logging.getLogger().handlers:
     logging.basicConfig(
@@ -44,19 +43,17 @@ async def lifespan(app_instance: FastAPI):
     is_history_enabled = history_enabled()
     db_backend = get_database_backend()
     persistent_db = is_persistent_database_configured()
-    ollama_ready = is_ollama_configured()
     auth_ready = is_auth_configured()
 
     app_instance.state.startup_db_error = None
 
     startup_logger.info(
-        "ResumeAI startup config: allowed_origins=%s, history=%s, auth_configured=%s, db_backend=%s, persistent_db=%s, ollama_configured=%s",
+        "ResumeAI startup config: allowed_origins=%s, history=%s, auth_configured=%s, db_backend=%s, persistent_db=%s",
         ", ".join(_allowed_cors_origins) if _allowed_cors_origins else "<none>",
         "enabled" if is_history_enabled else "disabled",
         auth_ready,
         db_backend,
         persistent_db,
-        ollama_ready,
     )
 
     if is_production_env() and not auth_ready:
@@ -85,12 +82,6 @@ async def lifespan(app_instance: FastAPI):
             db_logger.error("History database startup init failed: %s", exc)
     else:
         db_logger.info("Analysis history is disabled (HISTORY_ENABLED=false).")
-
-    if not ollama_ready:
-        startup_logger.info(
-            "Ollama AI service is not configured (OLLAMA_BASE_URL unset/empty); "
-            "skill matching and semantic scoring remain active while LLM recommendations return unavailable."
-        )
 
     # Warm up the local embedding model in the background so /api/health stays instant
     # and the first resume analysis does not pay a cold-load penalty.

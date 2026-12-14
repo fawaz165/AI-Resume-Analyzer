@@ -124,7 +124,7 @@ export function buildDashboardSummary(parsedResume) {
     recommendationsAvailable,
     recommendationsStatus: parsedResume?.recommendations_status || (recommendationsAvailable ? 'available' : 'unavailable'),
     recommendationsMessage: parsedResume?.recommendations_message || null,
-    recommendationModel: parsedResume?.recommendation_model || 'deepseek-r1:1.5b',
+    recommendationModel: parsedResume?.recommendation_model || 'rule-based-v1',
   }
 }
 

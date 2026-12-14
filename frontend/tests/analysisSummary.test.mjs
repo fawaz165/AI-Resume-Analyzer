@@ -28,7 +28,7 @@ test('buildDashboardSummary handles partial match response cleanly', () => {
     recommendations: ['Highlight FastAPI and PostgreSQL experience.'],
     recommendations_available: true,
     recommendations_status: 'available',
-    recommendation_model: 'deepseek-r1:1.5b',
+    recommendation_model: 'rule-based-v1',
     matched_skills: {
       'Programming Languages': ['Python'],
       Databases: ['PostgreSQL'],
@@ -158,6 +158,7 @@ test('completely empty result produces empty chart data and insights without err
   })
 
   assert.equal(summary.skillCount, 0)
+  assert.equal(summary.recommendationModel, 'rule-based-v1')
   assert.equal(summary.formattedMatchScore, 'N/A')
   assert.deepEqual(buildAlignmentPieData(summary), [])
   assert.deepEqual(buildCategoryDistributionData(summary), [])

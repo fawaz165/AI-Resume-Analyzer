@@ -228,7 +228,7 @@ export default function AnalysisDashboard({ parsedResume }) {
         <article className="ai-card ai-card-llm">
           <div className="ai-card-header">
             <div>
-              <span className="eyebrow">CARD 03 · LOCAL OLLAMA LLM</span>
+              <span className="eyebrow">CARD 03 · ACTIONABLE RECOMMENDATIONS</span>
               <h3>AI Insights &amp; Recommendations</h3>
             </div>
             <div className="kpi-icon kpi-icon-mint"><Bot size={16} /></div>
@@ -250,7 +250,7 @@ export default function AnalysisDashboard({ parsedResume }) {
             </>
           ) : (
             <p className="skills-empty">
-              {recommendationsMessage || 'Local Ollama LLM recommendations are currently unavailable.'}
+              {recommendationsMessage || 'Provide a resume and job description to generate recommendations.'}
             </p>
           )}
         </article>
