@@ -142,10 +142,12 @@ def compute_semantic_similarity(
 
     total_start = time.perf_counter()
     try:
+        # Complete lazy model initialization under _model_lock before importing sklearn
+        # so cold-start requests cannot race with sentence_transformers' internal imports.
+        model = _get_embedding_model()
         import numpy as np
         from sklearn.metrics.pairwise import cosine_similarity
 
-        model = _get_embedding_model()
         encode_start = time.perf_counter()
         resume_vec = _mean_normalized_embedding(model, resume_chunks, np)
         job_vec = _mean_normalized_embedding(model, job_chunks, np)

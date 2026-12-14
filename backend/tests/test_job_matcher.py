@@ -1,5 +1,7 @@
+import builtins
 from io import BytesIO
-import json
+import threading
+import time
 
 import numpy as np
 import pymupdf as fitz
@@ -9,7 +11,6 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.routes.resumes import reset_analysis_cache
 import app.services.job_matcher as job_matcher
-import app.services.recommendation_service as rs_module
 from app.services.job_matcher import chunk_text, match_resume_to_job, reset_embedding_model_cache
 
 client = TestClient(app)
@@ -40,38 +41,12 @@ class FakeEmbeddingModel:
         return np.vstack(vectors)
 
 
-class _FakeHttpResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def read(self) -> bytes:
-        return self._raw
-
-
 @pytest.fixture(autouse=True)
 def mock_ai_dependencies(monkeypatch):
-    """Prevent model downloads or live Ollama network calls during tests."""
+    """Prevent SentenceTransformer model downloads during tests."""
     reset_embedding_model_cache()
     reset_analysis_cache()
     monkeypatch.setattr(job_matcher, "SentenceTransformer", FakeEmbeddingModel)
-    monkeypatch.setattr(
-        "app.services.recommendation_service.urllib.request.urlopen",
-        lambda req, timeout=150.0: _FakeHttpResponse(
-            {
-                "response": (
-                    "- Emphasize your Python and FastAPI backend services directly in your summary.\n"
-                    "- Highlight hands-on PostgreSQL schema and query work.\n"
-                    "- Learn AWS basics by deploying a small React and FastAPI project to the cloud."
-                )
-            }
-        ),
-    )
     yield
     reset_embedding_model_cache()
     reset_analysis_cache()
@@ -343,21 +318,17 @@ def test_embedding_model_prefers_local_cache_and_reuses_singleton(monkeypatch):
 
 
 def test_retry_for_identical_resume_and_jd_avoids_duplicate_inference(monkeypatch, caplog):
-    ollama_calls = 0
+    recommendation_calls = 0
+    import app.routes.resumes as resumes_route
 
-    def counting_urlopen(req, timeout=150.0):
-        nonlocal ollama_calls
-        ollama_calls += 1
-        return _FakeHttpResponse(
-            {
-                "response": (
-                    "- Highlight Python and FastAPI experience.\n"
-                    "- Demonstrate PostgreSQL query optimization."
-                )
-            }
-        )
+    original_generate = resumes_route.generate_recommendations
 
-    monkeypatch.setattr("app.services.recommendation_service.urllib.request.urlopen", counting_urlopen)
+    def counting_generate(*args, **kwargs):
+        nonlocal recommendation_calls
+        recommendation_calls += 1
+        return original_generate(*args, **kwargs)
+
+    monkeypatch.setattr(resumes_route, "generate_recommendations", counting_generate)
 
     pdf_bytes = _make_pdf("Alex Sample\nPython FastAPI PostgreSQL backend engineer")
     jd = "Looking for Python, FastAPI, PostgreSQL, and AWS."
@@ -377,9 +348,77 @@ def test_retry_for_identical_resume_and_jd_avoids_duplicate_inference(monkeypatc
     assert resp1.status_code == 200
     assert resp2.status_code == 200
     assert resp1.json() == resp2.json()
-    # Only 2 of 3 lines pass, so the first request retries (3 real attempts); the identical
-    # second request reuses the cached result and makes no new Ollama call.
-    assert ollama_calls == rs_module.DEFAULT_OLLAMA_MAX_ATTEMPTS
+    assert recommendation_calls == 1
     assert any("PDF extraction completed" in rec.message for rec in caplog.records)
     assert any("AI pipeline timings" in rec.message for rec in caplog.records)
     assert any("Reusing cached analysis result" in rec.message for rec in caplog.records)
+
+
+def test_concurrent_cold_start_initialization_completes_before_sklearn_import(monkeypatch):
+    reset_embedding_model_cache()
+    init_started = threading.Event()
+    concurrent_started = threading.Event()
+    init_finished = threading.Event()
+    init_calls = 0
+    init_count_lock = threading.Lock()
+    sklearn_import_after_init: list[bool] = []
+
+    class SlowInitFakeModel(FakeEmbeddingModel):
+        def __init__(self, model_name: str = "all-MiniLM-L6-v2", **kwargs) -> None:
+            nonlocal init_calls
+            with init_count_lock:
+                init_calls += 1
+            init_started.set()
+            concurrent_started.wait(timeout=2.0)
+            time.sleep(0.05)
+            super().__init__(model_name)
+            init_finished.set()
+
+    original_import = builtins.__import__
+
+    def tracking_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name.startswith("sklearn.metrics.pairwise"):
+            sklearn_import_after_init.append(init_finished.is_set())
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(job_matcher, "SentenceTransformer", SlowInitFakeModel)
+    monkeypatch.setattr(builtins, "__import__", tracking_import)
+
+    results = []
+    errors = []
+
+    def run_match() -> None:
+        try:
+            concurrent_started.set()
+            res = match_resume_to_job(
+                {"Programming Languages": ["Python"], "Frameworks & Libraries": ["FastAPI"]},
+                "Hiring backend engineer with Python, FastAPI, and PostgreSQL.",
+                resume_text="Backend engineer building Python FastAPI APIs.",
+            )
+            results.append(res)
+        except Exception as exc:
+            errors.append(exc)
+
+    preload_thread = threading.Thread(target=job_matcher.preload_embedding_model)
+    preload_thread.start()
+    assert init_started.wait(timeout=2.0)
+
+    workers = [threading.Thread(target=run_match) for _ in range(3)]
+    for worker in workers:
+        worker.start()
+
+    preload_thread.join(timeout=5.0)
+    for worker in workers:
+        worker.join(timeout=5.0)
+
+    assert not preload_thread.is_alive()
+    assert all(not worker.is_alive() for worker in workers)
+    assert errors == []
+    assert init_calls == 1
+    assert len(results) == 3
+    assert len(sklearn_import_after_init) == 3
+    assert all(sklearn_import_after_init)
+    for res in results:
+        assert res.semantic_status == "available"
+        assert isinstance(res.semantic_score, float)
+        assert isinstance(res.overall_score, float)
