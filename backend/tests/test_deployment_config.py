@@ -175,15 +175,15 @@ def test_render_blueprint_enables_production_history_postgres_and_vercel_cors():
     blueprint = yaml.safe_load((repo_root / "render.yaml").read_text(encoding="utf-8"))
     raw_text = (repo_root / "render.yaml").read_text(encoding="utf-8")
     assert "ngrok" not in raw_text.lower()
-
-    db_names = [db["name"] for db in blueprint["databases"]]
-    assert "resumeai-db" in db_names
+    assert "databases" not in blueprint
 
     api_service = next(svc for svc in blueprint["services"] if svc["name"] == "resumeai-api")
+    assert api_service["plan"] == "free"
     env = {item["key"]: item for item in api_service["envVars"]}
     assert env["HISTORY_ENABLED"]["value"] == "true"
     assert env["CORS_ORIGINS"]["value"] == "https://ai-resume-analyzer-puce-omega-38.vercel.app"
-    assert env["DATABASE_URL"]["fromDatabase"]["name"] == "resumeai-db"
+    assert env["DATABASE_URL"] == {"key": "DATABASE_URL", "sync": False}
+    assert env["SEMANTIC_ONNX_VARIANT"]["value"] == "fp32"
     assert env["AUTH_SECRET_KEY"]["generateValue"] is True
     assert api_service["healthCheckPath"] == "/api/health"
 
@@ -398,15 +398,38 @@ def test_cloud_run_dockerfile_and_dockerignore_configuration():
     dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
 
     assert "FROM python:3.11.9-slim" in dockerfile
-    assert "requirements-torch-cpu.txt" in dockerfile
-    assert "https://download.pytorch.org/whl/cpu" in dockerfile
+    assert "requirements-torch-cpu.txt" not in dockerfile
+    assert "download.pytorch.org" not in dockerfile
     assert "requirements-lock.txt" in dockerfile
-    assert "SentenceTransformer('all-MiniLM-L6-v2')" in dockerfile
+    assert "ensure_onnx_model_files()" in dockerfile
+    assert "ONNX_MODEL_DIR=/app/.onnx-cache/all-MiniLM-L6-v2" in dockerfile
     assert "PORT=8080" in dockerfile
     assert "${PORT:-8080}" in dockerfile
     assert "--workers 1" in dockerfile
     assert "app.main:app" in dockerfile
     assert "USER appuser" in dockerfile
 
-    for ignored in (".env", "backend/data", "frontend", "backend/venv", "*.db", "*.pdf"):
+    for ignored in (".env", "backend/data", "frontend", "backend/venv", "backend/.onnx-cache", "*.db", "*.pdf"):
         assert ignored in dockerignore
+
+
+def test_render_blueprint_uses_free_tier_onnx_fp32_and_external_neon_database():
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    render_yaml = (repo_root / "render.yaml").read_text(encoding="utf-8")
+
+    # Never auto-provision Render-managed databases (30-day expiry on free or paid billing).
+    assert "databases:" not in render_yaml
+    assert "resumeai-db" not in render_yaml
+    assert "fromDatabase:" not in render_yaml
+
+    assert "plan: free" in render_yaml
+    assert "runtime: python" in render_yaml
+    assert "rootDir: backend" in render_yaml
+    assert "ensure_onnx_model_files()" in render_yaml
+    assert "--workers 1" in render_yaml
+    assert "--port $PORT" in render_yaml
+    assert "healthCheckPath: /api/health" in render_yaml
+    assert "value: fp32" in render_yaml
+    assert "sync: false" in render_yaml
+    assert "generateValue: true" in render_yaml
+    assert "https://ai-resume-analyzer-puce-omega-38.vercel.app" in render_yaml

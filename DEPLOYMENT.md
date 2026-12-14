@@ -14,8 +14,8 @@
 | Layer | Host / Provider | Source / Config | Notes |
 | :--- | :--- | :--- | :--- |
 | **Frontend** | Vercel | `frontend/` | Reads `VITE_API_URL` at build time; no hardcoded `ngrok` or `localhost` fallback on public domains. |
-| **Backend API** | Render Web Service (`resumeai-api`) | `backend/`, [render.yaml](render.yaml) | Python `3.11.9`, CPU PyTorch + `all-MiniLM-L6-v2` (`standard` plan, >= 2 GB RAM recommended). |
-| **Database** | Managed PostgreSQL (`resumeai-db` / Neon / Supabase) | `DATABASE_URL` | Persistent `analysis_history` storage across restarts and redeployments; automatic non-destructive migrations. |
+| **Backend API** | Render Web Service (`resumeai-api`) | `backend/`, [render.yaml](render.yaml) | Python `3.11.9`, ONNX Runtime + `tokenizers` (`all-MiniLM-L6-v2` FP32/INT8); fits `512 MB` `free` plan. |
+| **Database** | External Neon PostgreSQL | `DATABASE_URL` | Persistent `users` & `analysis_history` storage across restarts/redeploys; automatic non-destructive migrations. |
 | **Recommendation Engine** | Built into FastAPI backend (`rule-based-v1`) | `backend/app/services/recommendation_service.py` | Deterministic recommendations derived from skill gaps, related evidence, requirements, and scores. |
 
 ---
@@ -27,15 +27,16 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 ### Backend (`resumeai-api`)
 | Variable | Required in Production | Example / Default | Purpose |
 | :--- | :--- | :--- | :--- |
-| `PYTHON_VERSION` | Yes (Render) | `3.11.9` | Matches `requirements-torch-cpu.txt` and `requirements-lock.txt`. |
+| `PYTHON_VERSION` | Yes (Render) | `3.11.9` | Matches `requirements-lock.txt` (`Python 3.11.x`). |
 | `CORS_ORIGINS` | **Yes** | `https://ai-resume-analyzer-puce-omega-38.vercel.app` | Comma-separated exact allowed browser origins (no trailing slash, no `*`). |
 | `AUTH_SECRET_KEY` | **Yes** | Auto-generated in `render.yaml` (`>= 32` chars) | HMAC-SHA256 signing secret for user session tokens. Fails closed (`503`) if missing/weak in production. |
 | `AUTH_TOKEN_TTL_SECONDS` | Optional | `604800` (7 days) | Bearer session token lifetime in seconds. |
 | `HISTORY_ENABLED` | Yes | `true` | Enables saving analysis summaries (scoped to `user_id`) and serving `/api/history*`. |
-| `DATABASE_URL` | **Yes** | `postgresql://...` (from Render DB) | Persistent PostgreSQL connection string (`postgres://` is normalized automatically). |
+| `DATABASE_URL` | **Yes** | `postgresql://...?sslmode=require` (from Neon) | Persistent Neon PostgreSQL connection string (`postgres://` is normalized automatically). |
 | `RATE_LIMIT_WINDOW_SECONDS` | Optional | `60` | Sliding-window interval for API rate limiting. |
 | `RATE_LIMIT_AUTH_MAX` / `_PARSE_MAX` / `_HISTORY_MAX` | Optional | `15` / `10` / `60` | Per-client/user request caps per window (`429` + `Retry-After`). |
-| `HF_HOME` | Recommended | `/opt/render/project/src/backend/.hf-cache` | Keeps build-time cached `all-MiniLM-L6-v2` weights available at runtime. |
+| `ONNX_MODEL_DIR` | Recommended | `/opt/render/project/src/backend/.onnx-cache/all-MiniLM-L6-v2` | Keeps build-time cached `all-MiniLM-L6-v2` ONNX weights & `tokenizer.json` available at runtime. |
+| `SEMANTIC_ONNX_VARIANT` | Optional | `fp32` (`int8` optional) | `fp32` preserves exact PyTorch scores (`275 MB` peak RAM); `int8` reduces peak RAM to `182 MB`. |
 | `MAX_JOB_DESCRIPTION_CHARS` | Optional | `10000` | Maximum characters accepted in `job_description`. |
 | `RESUMEAI_DB_PATH` | Local / Disk only | `backend/data/resumeai.db` | Used only when `DATABASE_URL` is unset (local SQLite development). |
 
@@ -48,11 +49,10 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 
 ## 3. Database Configuration & Migrations
 
-- **Production (PostgreSQL):** Set `DATABASE_URL` (for example via the `resumeai-db` database in [render.yaml](render.yaml), or an external managed PostgreSQL database such as Neon or Supabase).
+- **Production (Neon PostgreSQL):** Set `DATABASE_URL` to your dedicated **Neon PostgreSQL** connection string (`?sslmode=require`) in the Render Dashboard (no Render-managed database is provisioned by [render.yaml](render.yaml)).
   - On startup (`init_db`), the backend creates `users`, `analysis_history`, and indexes (`idx_users_email`, `idx_analysis_history_created_at`, `idx_analysis_history_user_created`) if missing, checks `information_schema.columns`, and applies non-destructive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations without dropping or modifying existing records.
   - Every saved `analysis_history` row is associated with an authenticated `user_id`. Legacy rows without `user_id` (`NULL`) are preserved in the database and never exposed to any user.
   - Only analysis summaries, timestamps, scores, skill maps, and recommendations are saved—**never** uploaded PDF files, raw resume text, or job description text. Passwords are stored exclusively as per-user salted `scrypt` hashes.
-  - **Render Free DB Note:** Render's `free` PostgreSQL plan expires after 30 days. For long-term retention, use a paid Render PostgreSQL plan (`basic-256mb` or higher) or an external persistent PostgreSQL provider.
 - **Local Development (SQLite):** Leave `DATABASE_URL` unset. The backend uses `RESUMEAI_DB_PATH` or defaults to `backend/data/resumeai.db` with automatic schema migrations.
 - **Ephemeral Filesystem Protection:** If `HISTORY_ENABLED=true` in a cloud environment (`RENDER=true`, etc.) without `DATABASE_URL` or a custom `RESUMEAI_DB_PATH`, startup logs a warning and `/api/health` reports `database.persistent: false`.
 
@@ -63,12 +63,12 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 1. Verify local checks pass before pushing (`python -m pytest -q` in `backend/`, `npm test` and `npm run build` in `frontend/`) and ensure no `.env`, database, or PDF files are committed.
 2. Push your changes to GitHub.
 3. In the Render Dashboard, click **New -> Blueprint** (or update your existing Blueprint), select this repository, and apply [render.yaml](render.yaml).
-   - This provisions `resumeai-db` (PostgreSQL) and `resumeai-api` (Python web service) with `HISTORY_ENABLED=true`, `DATABASE_URL` wired from `resumeai-db`, and `CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app`.
-   - *(Manual alternative without Blueprint)*: Create a Render PostgreSQL database and a Python Web Service with Root Directory `backend`, Build Command:
-     `pip install --upgrade pip && pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt && pip install -r requirements-lock.txt && python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"`
+   - This creates only the free `resumeai-api` Python web service (`plan: free`, ONNX Runtime FP32) with `HISTORY_ENABLED=true`, auto-generated `AUTH_SECRET_KEY`, and `CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app`, and prompts you for your existing **Neon** `DATABASE_URL` (`sync: false`) without creating any paid or expiring Render database.
+   - *(Manual alternative without Blueprint)*: Create a Render Python Web Service (`Free` tier) with Root Directory `backend`, Build Command:
+     `pip install --upgrade pip && pip install -r requirements-lock.txt && python -c "from app.services.job_matcher import ensure_onnx_model_files; ensure_onnx_model_files()"`
      Start Command:
-     `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`
-     Health Check Path: `/api/health`.
+     `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips='*'`
+     Health Check Path: `/api/health`, and add `DATABASE_URL` (Neon connection string), `AUTH_SECRET_KEY` (`>= 32` chars), `CORS_ORIGINS`, `HISTORY_ENABLED=true`, `ONNX_MODEL_DIR`, and `SEMANTIC_ONNX_VARIANT=fp32` in Environment Variables.
 4. Trigger a deploy and note the assigned backend URL (e.g., `https://resumeai-api.onrender.com`).
 5. Verify `CORS_ORIGINS` on `resumeai-api` matches your exact Vercel origin(s) (no trailing `/`), e.g. `https://ai-resume-analyzer-puce-omega-38.vercel.app` (comma-separated if you also use a custom domain).
 
@@ -87,12 +87,17 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 
 ---
 
-## 6. AI Model Hosting Requirements
+## 6. AI Model Hosting & Free-Tier Memory Profile
 
-1. **Semantic Embeddings (`all-MiniLM-L6-v2`):**
-   - Runs directly inside `resumeai-api` using CPU PyTorch (`~90 MB` model weights cached during build via `HF_HOME`).
-   - Requires `>= 2 GB` RAM (`standard` plan in `render.yaml`) to load and run reliably alongside FastAPI and PyMuPDF.
-2. **Rule-Based Recommendations (`rule-based-v1`):**
+1. **Semantic Embeddings (`all-MiniLM-L6-v2` via ONNX Runtime):**
+   - Runs directly inside `resumeai-api` using `onnxruntime` + `tokenizers` + `numpy` (zero PyTorch, `transformers`, `sentence-transformers`, `scipy`, or `scikit-learn` at runtime).
+   - **Verified `512 MB` Docker Benchmarks (`--memory 512m --memory-swap 512m`):**
+     - **FP32 (`SEMANTIC_ONNX_VARIANT=fp32`, default):** `982 MB` disk image (`324 MB` content), `275.3 MB` peak RAM (`VmHWM`) single-request / `333.6 MB` under 3x concurrent multi-page PDF load, `0.0` score delta vs PyTorch across 6 test samples.
+     - **INT8 (`SEMANTIC_ONNX_VARIANT=int8`):** `716 MB` disk image (`192 MB` content), `181.6 MB` peak RAM (`VmHWM`), `±1.8` to `+2.7` score variance vs PyTorch.
+2. **No-Credit-Card Free Hosting Tradeoffs:**
+   - **Render Free Web Service (Recommended card-free option):** `512 MB` RAM, 750 free instance-hours/month, no credit card required. Sleeps after 15 minutes of inactivity (~30–60s cold wake). Pair with **Neon PostgreSQL** (`DATABASE_URL`) rather than Render's free PostgreSQL (which expires after 30 days).
+   - **Hugging Face Spaces / Koyeb / Railway / Fly.io / Cloud Run:** Cloud Run and Fly.io require a billing account / credit card; Koyeb frequently prompts for anti-abuse card authorization holds; Railway's free tier is a finite trial/credit ($1–$5); Hugging Face Spaces restricts free personal accounts on custom CPU Docker Spaces (often requiring PRO) and exposes Spaces publicly.
+3. **Rule-Based Recommendations (`rule-based-v1`):**
    - Runs deterministically inside `resumeai-api` with zero external model server or GPU dependencies.
    - Generates up to 3 prioritized, grounded recommendations covering missing skills/portfolio gaps, transferable related-skill evidence, unverified requirements or matched strengths, nice-to-have gaps, and semantic alignment cues.
 

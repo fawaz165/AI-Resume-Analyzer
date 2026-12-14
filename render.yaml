@@ -1,58 +1,47 @@
-# Render Blueprint for ResumeAI FastAPI Backend + Managed PostgreSQL.
+# Render Blueprint for ResumeAI FastAPI Backend (Free Tier + External Neon PostgreSQL).
 #
 # The React/Vite frontend is hosted separately on Vercel and connects to this
 # backend via Vercel's VITE_API_URL environment variable.
-# See DEPLOYMENT.md for exact Render and Vercel setup steps, database plan notes,
-# and memory requirements.
-
-databases:
-  # Managed PostgreSQL ensures analysis history and career insights persist
-  # across backend restarts, container rebuilds, and redeployments.
-  # Note: Render's "free" database plan expires after 30 days; switch to a paid
-  # plan (e.g. basic-256mb) or supply an external DATABASE_URL (Neon/Supabase)
-  # for long-term retention.
-  - name: resumeai-db
-    databaseName: resumeai
-    user: resumeai
-    plan: free
+# No Render-managed database is provisioned here; supply your Neon PostgreSQL
+# connection string as DATABASE_URL in the Render Dashboard.
 
 services:
   - type: web
     name: resumeai-api
     runtime: python
     rootDir: backend
-    # PyTorch + all-MiniLM-L6-v2 do not fit reliably in a 512 MB free instance.
-    plan: standard
-    # CPU-only PyTorch is installed first from the CPU wheel index, then locked PyPI
-    # runtime dependencies (including psycopg[binary] for PostgreSQL) are installed,
-    # and all-MiniLM-L6-v2 is cached inside the project directory for runtime use.
+    # ONNX Runtime FP32 + all-MiniLM-L6-v2 fits comfortably within Render's 512 MB free tier.
+    plan: free
+    # Install locked runtime dependencies (ONNX Runtime, tokenizers, psycopg[binary])
+    # and pre-cache all-MiniLM-L6-v2 ONNX FP32 weights + tokenizer.json.
     buildCommand: >-
       pip install --upgrade pip &&
-      pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt &&
       pip install -r requirements-lock.txt &&
-      python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
-    # Render injects PORT at runtime; bind to all interfaces on that port.
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+      python -c "from app.services.job_matcher import ensure_onnx_model_files; ensure_onnx_model_files()"
+    # Render injects PORT at runtime; single worker keeps ONNX memory well under 512 MB.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips='*'
     healthCheckPath: /api/health
     autoDeploy: false
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
-      # Hugging Face cache lives in the project directory so the model cached
-      # during the build is present at runtime.
-      - key: HF_HOME
-        value: /opt/render/project/src/backend/.hf-cache
+      - key: RESUMEAI_ENV
+        value: production
+      # ONNX model cache lives in the project directory so the weights cached
+      # during the build are present at runtime.
+      - key: ONNX_MODEL_DIR
+        value: /opt/render/project/src/backend/.onnx-cache/all-MiniLM-L6-v2
+      - key: SEMANTIC_ONNX_VARIANT
+        value: fp32
       # Exact production Vercel frontend origin (comma-separated if adding more origins).
       - key: CORS_ORIGINS
         value: https://ai-resume-analyzer-puce-omega-38.vercel.app
       # Enable persistent history and Career Insights in production.
       - key: HISTORY_ENABLED
         value: "true"
-      # Persistent PostgreSQL connection string injected from resumeai-db.
+      # External Neon PostgreSQL connection string (prompted during Blueprint setup; never committed).
       - key: DATABASE_URL
-        fromDatabase:
-          name: resumeai-db
-          property: connectionString
+        sync: false
       # Cryptographic signing secret for user session tokens (>= 32 chars).
       # Render auto-generates a secure random value on Blueprint creation.
       - key: AUTH_SECRET_KEY

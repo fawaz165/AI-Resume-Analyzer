@@ -6,7 +6,7 @@ A full-stack, privacy-conscious resume analysis and job-matching web application
 - **GitHub Repository:** https://github.com/fawaz165/AI-Resume-Analyzer
 
 > **Production Deployment Architecture:**
-> The React/Vite frontend on **Vercel** connects directly to the hosted **FastAPI** backend via `VITE_API_URL` (no `ngrok` tunnel or developer laptop required). Analysis History and Career Insights are enabled (`HISTORY_ENABLED=true`) and backed by **PostgreSQL** (`DATABASE_URL`) in production or **SQLite** (`backend/data/resumeai.db`) for local development. Render Blueprint configs ([render.yaml](render.yaml), [DEPLOYMENT.md](DEPLOYMENT.md)) configure `resumeai-api` + `resumeai-db`; see [DEPLOYMENT.md](DEPLOYMENT.md) for deployment and verification steps.
+> The React/Vite frontend on **Vercel** connects directly to the hosted **FastAPI** backend via `VITE_API_URL` (no `ngrok` tunnel or developer laptop required). Analysis History and Career Insights are enabled (`HISTORY_ENABLED=true`) and backed by **Neon PostgreSQL** (`DATABASE_URL`) in production or **SQLite** (`backend/data/resumeai.db`) for local development. Render Blueprint config ([render.yaml](render.yaml), [DEPLOYMENT.md](DEPLOYMENT.md)) configures the free `resumeai-api` web service with ONNX Runtime; see [DEPLOYMENT.md](DEPLOYMENT.md) for deployment and verification steps.
 
 ---
 
@@ -36,7 +36,7 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 - **Validated PDF Parsing (`PyMuPDF`):** Checks `.pdf` extension, `5 MB` cap (`413`), `%PDF-` signature (`400`), and encryption (`422`); removes unreadable icon-font glyphs, normalizes Unicode text, and supports optional Tesseract OCR fallback.
 - **Canonical Skill & Related-Evidence Extraction:** Detects **`139` canonical skills across `8` categories** (*Programming Languages*, *Frameworks & Libraries*, *AI & Machine Learning*, *Databases*, *Cloud*, *DevOps*, *Networking*, and *Design & UX*), plus adjacent skill evidence mapped separately without inflating exact scores.
 - **Structured Requirement Priority Classification:** Evaluates job-description lines into **`mandatory`** (*must-have*), **`nice_to_have`**, or **`unspecified`** priority—handling section headers (`Required Skills`, `Must-have Skills`, `Essential Skills`, `Preferred Skills`, `Nice-to-have Skills`, `Optional Skills`, `Bonus Skills`), inline labels, and multiline lists while reconciling line counts cleanly with extracted requirement counts.
-- **Hybrid Scoring (`0.4` Exact + `0.6` Semantic):** Combines deterministic skill coverage (`match_score`) with chunked `sentence-transformers/all-MiniLM-L6-v2` cosine similarity (`semantic_score`). Scores are **project-specific matching indicators, not probabilities of getting hired**.
+- **Hybrid Scoring (`0.4` Exact + `0.6` Semantic):** Combines deterministic skill coverage (`match_score`) with chunked `all-MiniLM-L6-v2` cosine similarity (`semantic_score`) powered by lightweight ONNX Runtime. Scores are **project-specific matching indicators, not probabilities of getting hired**.
 - **Deterministic Grounded Recommendations (`rule-based-v1`):** Generates up to `3` actionable recommendations directly from matched/missing skills, transferable related-skill evidence, unverified mandatory requirements, semantic alignment scores, and role-appropriate portfolio checks—without inventing skills, numbers, or external API dependencies.
 - **Interactive Analytics Dashboard:** Code-split React 18 UI with Recharts visualizations, contact-masked resume text preview, reconciled requirement tallies, and optional local SQLite persistence (`backend/data/resumeai.db`).
 
@@ -48,8 +48,8 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 | :--- | :--- |
 | **Frontend** | React 18, Vite 6, Axios, Recharts, Lucide React, CSS3 |
 | **Backend** | Python 3.11 (`3.11.9` in CI/Render; `3.11.4` tested locally), FastAPI, Uvicorn, Pydantic, PyMuPDF (`fitz`), `sqlite3` (local), `psycopg` / PostgreSQL (production) |
-| **AI & ML** | `sentence-transformers` (`all-MiniLM-L6-v2`), `scikit-learn`, deterministic recommendation engine (`rule-based-v1`) |
-| **Cloud Hosting** | Vercel static frontend (`VITE_API_URL`), Render FastAPI web service (`resumeai-api`) + Managed PostgreSQL (`resumeai-db`) |
+| **AI & ML** | `onnxruntime` + `tokenizers` (`all-MiniLM-L6-v2` ONNX), `numpy`, deterministic recommendation engine (`rule-based-v1`) |
+| **Cloud Hosting** | Vercel static frontend (`VITE_API_URL`), Render Free web service (`resumeai-api`), Neon PostgreSQL (`DATABASE_URL`) |
 | **Testing & Tooling** | `pytest`, `httpx2`, `node --test`, GitHub Actions CI |
 | **Deployment Config** | Render Blueprint ([render.yaml](render.yaml)), Vercel config ([frontend/vercel.json](frontend/vercel.json)), Cloud Run ([Dockerfile](Dockerfile)) |
 
@@ -108,10 +108,9 @@ Prerequisites: **Python 3.11** (`3.11.4` tested locally; `3.11.9` pinned in CI/R
 cd backend
 python -m venv venv
 .\venv\Scripts\python.exe -m pip install --upgrade pip
-.\venv\Scripts\pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt
 .\venv\Scripts\pip install -r requirements-lock.txt
 # Optional test deps: .\venv\Scripts\pip install -r requirements-dev-lock.txt
-.\venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+.\venv\Scripts\python.exe -c "from app.services.job_matcher import ensure_onnx_model_files; ensure_onnx_model_files()"
 
 # Frontend (from repository root)
 cd ..\frontend
@@ -127,7 +126,7 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 
 | Verification Check | Command | Latest Verified Result |
 | :--- | :--- | :--- |
-| **Backend Suite (`pytest`)** | `.\venv\Scripts\python.exe -m pytest -q` (in `backend/`) | **202 passed, 1 skipped** (optional `RESUMEAI_LOCAL_RESUME` test skipped when unset) |
+| **Backend Suite (`pytest`)** | `.\venv\Scripts\python.exe -m pytest -q` (in `backend/`) | **158 passed, 1 skipped** (optional `RESUMEAI_LOCAL_RESUME` test skipped when unset) |
 | **Frontend Unit Tests** | `npm test` (in `frontend/`) | **38 passed, 0 failed** |
 | **Frontend Production Build** | `npm run build` (in `frontend/`) | **Passed** (`vite build`, `2061` modules, zero errors) |
 | **GitHub Actions CI (`main`)** | `.github/workflows/ci.yml` (`ubuntu-24.04`, Node `22`) | Runs backend `pytest`, frontend `npm test`, and `npm run build` |

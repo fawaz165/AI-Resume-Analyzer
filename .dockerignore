@@ -22,6 +22,7 @@ backend/.venv
 backend/tests
 backend/.pytest_cache
 backend/.hf-cache
+backend/.onnx-cache
 backend/**/__pycache__
 **/__pycache__
 *.py[cod]

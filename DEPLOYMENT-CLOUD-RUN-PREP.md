@@ -5,7 +5,7 @@ This document prepares **ResumeAI** for 24/7 production hosting with:
 - **Frontend:** Existing Vercel deployment (`https://ai-resume-analyzer-puce-omega-38.vercel.app`)
 - **Backend:** Google Cloud Run (`Dockerfile`, `.dockerignore`, FastAPI + Uvicorn)
 - **Database:** Neon PostgreSQL (`DATABASE_URL` via `psycopg[binary]`)
-- **AI Semantic Matching:** CPU PyTorch + `sentence-transformers` (`all-MiniLM-L6-v2` pre-cached in the Docker image)
+- **AI Semantic Matching:** ONNX Runtime + `tokenizers` (`all-MiniLM-L6-v2` ONNX weights pre-cached in the Docker image; zero PyTorch/SciPy/scikit-learn at runtime)
 - **AI Recommendations:** Deterministic rule-based recommendation engine (`rule-based-v1`) grounded in matched/missing skills, related skill evidence, structured JD requirements, and scores (zero external LLM server required)
 
 ---
@@ -66,13 +66,13 @@ This document prepares **ResumeAI** for 24/7 production hosting with:
 | Setting | Recommended Value | Reason |
 | :--- | :--- | :--- |
 | **Container Port** | `8080` (`PORT` injected automatically) | Matches `EXPOSE 8080` and `${PORT:-8080}` in `Dockerfile`. |
-| **Memory** | **`2 GiB`** (`--memory 2Gi`) | CPU PyTorch + `all-MiniLM-L6-v2` + PyMuPDF use ~500–900 MB RSS with inference headroom; 512 MiB–1 GiB risks OOM kills. |
-| **CPU** | `1` or `2` vCPU (`--cpu 2`) | Faster embedding encoding and cold startup. |
-| **Workers** | `1` (`--workers 1` in `Dockerfile`) | Prevents duplicating PyTorch/MiniLM weights in RAM and keeps per-instance rate limits consistent. |
-| **Concurrency** | `10` (`--concurrency 10`) | Prevents simultaneous PDF + MiniLM spikes from exhausting 2 GiB RAM. |
+| **Memory** | **`512 MiB`–`1 GiB`** (`--memory 512Mi` or `1Gi`) | ONNX Runtime + `all-MiniLM-L6-v2` FP32 + PyMuPDF peaks at ~`275 MB` (`334 MB` under 3x concurrent multi-page load); INT8 peaks at ~`182 MB`. |
+| **CPU** | `1` or `2` vCPU (`--cpu 2`) | Faster cold startup and concurrent request handling. |
+| **Workers** | `1` (`--workers 1` in `Dockerfile`) | Prevents duplicating ONNX/MiniLM memory in RAM and keeps per-instance rate limits consistent. |
+| **Concurrency** | `10` (`--concurrency 10`) | Safe with `1 GiB` (use `3`–`5` if constrained to `512 MiB`). |
 | **Request Timeout** | `300s` (`--timeout 300`) | Matches frontend `ANALYSIS_TIMEOUT_MS` (`300000`). |
 | **Min / Max Instances** | `0` / `3` (`--min-instances 0 --max-instances 3`) | Keeps idle cost near zero while bounding unexpected bursts. |
-| **Execution Environment** | `gen2` (`--execution-environment gen2`) | Better Linux compatibility and memory performance for PyTorch. |
+| **Execution Environment** | `gen2` (`--execution-environment gen2`) | Recommended Linux runtime compatibility. |
 | **Authentication** | `--allow-unauthenticated` | Public API access for the Vercel browser frontend (user auth is enforced via `Authorization: Bearer` tokens). |
 
 ### Required & Optional Environment Variables
@@ -95,7 +95,7 @@ This document prepares **ResumeAI** for 24/7 production hosting with:
 Run from the repository root (`AI Resume Analyzer/`) once Docker Desktop is running:
 
 ```powershell
-# 1. Build the production image (installs CPU PyTorch + locked deps + pre-caches all-MiniLM-L6-v2)
+# 1. Build the production image (installs locked deps + ONNX Runtime + pre-caches MiniLM ONNX weights)
 docker build -t resumeai-api .
 
 # 2. Run locally against port 8080 (replace placeholder values; never commit real secrets)
@@ -214,13 +214,14 @@ In the live Vercel browser app (`https://ai-resume-analyzer-puce-omega-38.vercel
 | `/api/health` returns `database.status: "error"` | Invalid `DATABASE_URL`, missing `?sslmode=require`, or Neon network/credential mismatch | Verify Neon connection string in Secret Manager and ensure Cloud Run service account has `secretAccessor`. |
 | Browser blocks requests with CORS error | `CORS_ORIGINS` doesn't match exact Vercel origin (or has a trailing `/`) | Set `CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app` (no trailing `/`). |
 | Frontend displays `Backend API URL is not configured` | `VITE_API_URL` missing or not rebuilt on Vercel | Set `VITE_API_URL` in Vercel **Production** env vars and trigger a **Redeploy**. |
-| Container crashes with `Memory limit exceeded` | Cloud Run memory set below `2 GiB` | Increase `--memory 2Gi` and keep `--workers 1`. |
+| Container crashes with `Memory limit exceeded` | Cloud Run memory too low or multiple workers enabled | Set `--memory 512Mi` (or `1Gi` for higher concurrency) and keep `--workers 1`. |
 
 ---
 
 ## 9. Expected Memory & Cost Profile
 
-- **Memory Footprint:** Python + FastAPI + PyMuPDF + CPU PyTorch + `all-MiniLM-L6-v2` typically uses **~500–900 MB RSS** at runtime, with temporary spikes during PDF/embedding requests; **`2 GiB` RAM** on Cloud Run provides safe headroom.
-- **Google Cloud Run Costs:** With `--min-instances 0`, Cloud Run scales to zero when idle. Google Cloud's Always Free tier includes **180,000 vCPU-seconds** and **360,000 GiB-seconds** per month (~2M requests); light personal/portfolio traffic typically stays within or near free-tier allowances, plus minor Artifact Registry storage for the Docker image (`~1–1.5 GB`). Note that cold starts after scale-to-zero take ~3–8 seconds (with `all-MiniLM-L6-v2` pre-cached in the image).
+- **Memory Footprint:** Python + FastAPI + PyMuPDF + ONNX Runtime + `all-MiniLM-L6-v2` FP32 peaks at **`275.3 MB` (`VmHWM`)** on single requests and **`~334 MB`** under 3x concurrent multi-page PDF load (`181.6 MB` with `SEMANTIC_ONNX_VARIANT=int8`), comfortably fitting within a **`512 MiB`** limit (`1 GiB` recommended on Cloud Run for high concurrency).
+- **Docker Image Footprint:** Reduced from `2.6 GB` (`661 MB` content) with PyTorch to **`982 MB` (`324 MB` content)** with ONNX FP32 (or **`716 MB` / `192 MB` content** with INT8).
+- **Google Cloud Run Costs & Card Requirement:** Cloud Run requires a Google Cloud Billing Account / credit card even for its Always Free tier (`180,000` vCPU-seconds, `360,000` GiB-seconds, ~2M requests/month). If you need **zero credit card** hosting, deploy the same `512 MB`-compatible backend on **Render Free Tier** paired with **Neon PostgreSQL** (note Render's 15-minute inactivity spin-down and ~30–60s cold wake).
 - **Neon PostgreSQL Costs:** Neon's free tier includes **0.5 GB storage** and auto-suspends compute after 5 minutes of inactivity (first query after idle takes ~1–3s to wake).
 - **Vercel Frontend:** Existing Hobby/free tier static hosting remains unchanged.
