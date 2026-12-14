@@ -1,77 +1,62 @@
-# Google Cloud Run Deployment Preparation Guide
+# Optional Google Cloud Run Deployment Reference (Undeployed Alternative)
 
-This document prepares **ResumeAI** for 24/7 production hosting with:
+> **Important Status Note:** **Google Cloud Run is NOT part of the current active deployment.** The active production deployment uses **Render Free (`512 MB`)** at `https://resumeai-api-gqox.onrender.com`, paired with **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`) and **Neon PostgreSQL**. Because Google Cloud Run requires a **Google Cloud Billing Account and credit card** (even for its Always Free tier), this document is retained strictly as an **optional, undeployed container deployment reference** (see [DEPLOYMENT.md](DEPLOYMENT.md) for the active Render Free deployment).
 
-- **Frontend:** Existing Vercel deployment (`https://ai-resume-analyzer-puce-omega-38.vercel.app`)
-- **Backend:** Google Cloud Run (`Dockerfile`, `.dockerignore`, FastAPI + Uvicorn)
-- **Database:** Neon PostgreSQL (`DATABASE_URL` via `psycopg[binary]`)
-- **AI Semantic Matching:** ONNX Runtime + `tokenizers` (`all-MiniLM-L6-v2` ONNX weights pre-cached in the Docker image; zero PyTorch/SciPy/scikit-learn at runtime)
+Architecture covered by this optional container target:
+- **Frontend:** Existing Vercel deployment (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`)
+- **Optional Backend Alternative (Not Deployed):** Google Cloud Run (`Dockerfile`, `.dockerignore`, FastAPI + Uvicorn)
+- **Database:** Existing Neon PostgreSQL (`DATABASE_URL` via `psycopg[binary]`)
+- **AI Semantic Matching:** ONNX Runtime (`1.32.0`) + `tokenizers` (`0.23.3`) + `numpy` (`2.4.6`) running `all-MiniLM-L6-v2` FP32 weights pre-cached in the Docker image (zero PyTorch/SciPy/scikit-learn at runtime)
 - **AI Recommendations:** Deterministic rule-based recommendation engine (`rule-based-v1`) grounded in matched/missing skills, related skill evidence, structured JD requirements, and scores (zero external LLM server required)
 
 ---
 
 ## Validation Status Breakdown
 
-### 1. Verified and Tested (Locally)
-- **Cloud Run Production Environment Detection:** `backend/app/config.py` detects Cloud Run via `K_SERVICE`, `K_REVISION`, `CLOUD_RUN_JOB` (and `RESUMEAI_ENV=production`), failing closed when `AUTH_SECRET_KEY` is missing or `< 32` characters.
-- **Core Backend Flows (`pytest` with mocked embedding double & temp SQLite):**
-  - User registration (`scrypt` salted password hashes), login, JWT bearer verification, and fail-closed missing production secrets.
-  - PDF upload/parsing (`PyMuPDF`), canonical skill extraction, JD requirement classification, hybrid/semantic scoring, and deterministic `rule-based-v1` recommendations.
-  - Per-user isolated Analysis History (save, list, retrieve, delete) and Career Insights aggregations.
-  - CORS exact-origin enforcement and `OPTIONS` preflight (including `Authorization` header).
-- **PostgreSQL Adapter Logic:** Tested against an in-memory SQLite-backed fake `psycopg` driver covering table creation, non-destructive `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations, `ORDER BY created_at DESC, id DESC`, and per-user filtering.
-- **Frontend (`npm test` & `npm run build`):** Unit tests and Vite production bundle verified, including `VITE_API_URL` resolution (local fallback on `localhost`/`127.0.0.1`, explicit error when unset on public origins).
-- **Python Syntax / Import Compilation:** Verified via `python -m compileall app`.
+### 1. Verified and Tested (Locally & on Active Render + Neon Stack)
+- **Cloud Run Production Environment Detection:** `backend/app/config.py` detects Cloud Run via `K_SERVICE`, `K_REVISION`, `CLOUD_RUN_JOB` (as well as `RENDER` and `RESUMEAI_ENV=production`), failing closed (`503`) when `AUTH_SECRET_KEY` is missing or `< 32` characters.
+- **Core Backend & Frontend Suites (`a7a6db5`):**
+  - Backend `pytest`: **159 passed, 1 skipped** (user registration with salted `scrypt`, HMAC-SHA256 signed bearer token auth, PDF parsing, `139`-skill catalog, JD requirement classification, ONNX/hybrid scoring, `rule-based-v1` recommendations, per-user history isolation, Career Insights, and CORS).
+  - Frontend: **38 passed** (`npm test`) and `vite build` succeeded; GitHub Actions CI Run #15 (`49351374639`) completed with `success`.
+- **Docker Container Build & 512 MB Runtime (`Dockerfile`, `.dockerignore`):**
+  - `resumeai-api:latest` (`ONNX FP32`) built at `982 MB` disk (`324 MB` content) and passed live local Docker tests under `--memory 512m --memory-swap 512m` (`275.3 MB` peak `VmHWM` single-request; `306,636 kB` / `~299.4 MB` peak with live Neon PostgreSQL; `341,564 kB` / `~333.6 MB` peak under 3x concurrent multi-page PDF requests).
+- **Live Neon PostgreSQL Integration (`psycopg[binary]`):** Verified end-to-end against live Neon PostgreSQL (schema initialization, registration, login, resume analysis persistence, Career Insights, restart persistence, and per-user data isolation) as well as on the active Render Free service.
 
-### 2. Prepared but Not Tested Live
-- **Docker Image Build & Container Runtime (`Dockerfile`, `.dockerignore`):** Docker CLI (`29.9.3`) is installed locally, but the Docker Desktop daemon (`docker_engine`) was not running during validation, so `docker build` and `docker run` remain **untested** locally.
-- **Live Neon PostgreSQL Connection (`psycopg[binary]`):** `psycopg[binary]` is specified in `backend/requirements.txt` and `backend/requirements-lock.txt` for the Docker/Linux image, not installed in the local Windows `venv`, and no live Neon database was connected during preparation.
-- **Live Google Cloud Run Service & Live Vercel Reconnect:** No GCP resources, secrets, or Vercel environment variable updates were created or executed.
-
-### 3. Requires Your Manual Action
-1. Start Docker Desktop (if building/testing locally) and test `docker build` / `docker run`.
-2. Create a dedicated **Neon PostgreSQL** database for ResumeAI (do not reuse any separate project's database).
-3. Enable Cloud Run / Artifact Registry / Secret Manager APIs in your GCP project and store `DATABASE_URL` and `AUTH_SECRET_KEY`.
-4. Deploy `resumeai-api` to Google Cloud Run.
-5. Update `VITE_API_URL` in Vercel to the new Cloud Run service URL and trigger a Vercel redeploy.
-6. Run the post-deploy `curl` and browser verification checks below.
+### 2. Not Executed (Optional Alternative Only)
+- **Live Google Cloud Run Service & Artifact Registry / Secret Manager:** No GCP project, billing account, Secret Manager secrets, or Cloud Run service were created or deployed.
 
 ---
 
-## 1. Prerequisites
+## 1. Prerequisites (If Choosing Cloud Run Later)
 
-- **Google Cloud Account & CLI:** [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) authenticated (`gcloud auth login`) with an active billing-enabled project (`gcloud config set project <YOUR_GCP_PROJECT_ID>`).
-- **Neon PostgreSQL:** Free or paid [Neon](https://neon.tech/) account with a dedicated database for ResumeAI.
-- **Vercel Access:** Access to the existing Vercel project hosting `https://ai-resume-analyzer-puce-omega-38.vercel.app`.
-- **Docker Desktop *(optional, for local container test)*:** Running `docker_engine` daemon.
-
----
-
-## 2. Neon PostgreSQL Setup
-
-1. Create a **new dedicated Neon project** (e.g., `resumeai-prod`) and database (e.g., `resumeai`).
-2. Copy the **Connection String** (pooled or direct) from the Neon dashboard:
-   ```text
-   postgresql://<user>:<password>@<endpoint-host>/<dbname>?sslmode=require
-   ```
-3. Keep `?sslmode=require` intact. `postgres://` prefixes are also normalized automatically by `backend/app/config.py`.
-4. **Schema Initialization:** No manual SQL migration tool is required. On container startup (`init_db()` in `backend/app/main.py`), FastAPI safely executes `CREATE TABLE IF NOT EXISTS` for `users` and `analysis_history`, creates indexes, and applies idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations without discarding existing rows.
+- **Google Cloud Account, Billing & CLI:** Active billing-enabled GCP project (**credit card / billing account required by Google Cloud even within Always Free quotas**), with [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) authenticated (`gcloud auth login` and `gcloud config set project <YOUR_GCP_PROJECT_ID>`).
+- **Neon PostgreSQL:** Existing or dedicated [Neon](https://neon.tech/) database (`?sslmode=require`).
+- **Vercel Access:** Access to the Vercel project hosting `https://ai-resume-analyzer-puce-omega-38.vercel.app/`.
+- **Docker Desktop *(optional, for local container testing)*:** Running `docker_engine` daemon.
 
 ---
 
-## 3. Google Cloud Run Configuration & Required Environment Variables
+## 2. Neon PostgreSQL Compatibility
 
-### Recommended Cloud Run Service Settings
+- Neon PostgreSQL is already verified with the application's schema initialization (`init_db()` in `backend/app/main.py` / `backend/app/database/history_db.py`).
+- On startup, FastAPI executes `CREATE TABLE IF NOT EXISTS` for `users` and `analysis_history`, creates indexes (`idx_users_email`, `idx_analysis_history_created_at`, `idx_analysis_history_user_created`), and applies idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations without discarding existing rows.
+- Keep `?sslmode=require` intact in `DATABASE_URL` (`postgres://` and `postgresql+psycopg://` prefixes are normalized automatically by `backend/app/config.py`).
+
+---
+
+## 3. Recommended Google Cloud Run Settings & Environment Variables
+
+### Reconciled Cloud Run Service Settings
 
 | Setting | Recommended Value | Reason |
 | :--- | :--- | :--- |
 | **Container Port** | `8080` (`PORT` injected automatically) | Matches `EXPOSE 8080` and `${PORT:-8080}` in `Dockerfile`. |
-| **Memory** | **`512 MiB`–`1 GiB`** (`--memory 512Mi` or `1Gi`) | ONNX Runtime + `all-MiniLM-L6-v2` FP32 + PyMuPDF peaks at ~`275 MB` (`334 MB` under 3x concurrent multi-page load); INT8 peaks at ~`182 MB`. |
+| **Memory** | **`1 GiB`** (`--memory 1Gi`; `512Mi` minimum) | Local Docker FP32 peaks at `~275–334 MB` under 1–3x load; `1 GiB` safely supports `--concurrency 10` (use `--concurrency 3`–`5` if choosing `--memory 512Mi`). |
 | **CPU** | `1` or `2` vCPU (`--cpu 2`) | Faster cold startup and concurrent request handling. |
-| **Workers** | `1` (`--workers 1` in `Dockerfile`) | Prevents duplicating ONNX/MiniLM memory in RAM and keeps per-instance rate limits consistent. |
-| **Concurrency** | `10` (`--concurrency 10`) | Safe with `1 GiB` (use `3`–`5` if constrained to `512 MiB`). |
+| **Workers** | `1` (`--workers 1` in `Dockerfile`) | Prevents duplicating ONNX/MiniLM memory across processes and keeps in-memory rate limits consistent. |
+| **Concurrency** | `10` (`--concurrency 10` with `1Gi`) | Prevents simultaneous PDF + MiniLM spikes from exhausting container RAM. |
 | **Request Timeout** | `300s` (`--timeout 300`) | Matches frontend `ANALYSIS_TIMEOUT_MS` (`300000`). |
-| **Min / Max Instances** | `0` / `3` (`--min-instances 0 --max-instances 3`) | Keeps idle cost near zero while bounding unexpected bursts. |
+| **Min / Max Instances** | `0` / `3` (`--min-instances 0 --max-instances 3`) | Scales to zero when idle while bounding unexpected bursts. |
 | **Execution Environment** | `gen2` (`--execution-environment gen2`) | Recommended Linux runtime compatibility. |
 | **Authentication** | `--allow-unauthenticated` | Public API access for the Vercel browser frontend (user auth is enforced via `Authorization: Bearer` tokens). |
 
@@ -79,32 +64,36 @@ This document prepares **ResumeAI** for 24/7 production hosting with:
 
 | Variable | Storage | Value / Format | Notes |
 | :--- | :--- | :--- | :--- |
-| `DATABASE_URL` | Secret Manager *(recommended)* | `postgresql://...?sslmode=require` | Dedicated Neon PostgreSQL connection string. |
-| `AUTH_SECRET_KEY` | Secret Manager *(recommended)* | Random string **≥ 32 characters** | Generate with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. App fails closed (`503`) if missing/short. |
+| `DATABASE_URL` | Secret Manager *(recommended)* | `postgresql://...?sslmode=require` | Dedicated Neon PostgreSQL connection string (backend only). |
+| `AUTH_SECRET_KEY` | Secret Manager *(recommended)* | Random string **≥ 32 characters** | Signing key for HMAC-SHA256 bearer tokens (`HS256` compact format). App fails closed (`503`) if missing/short. |
 | `CORS_ORIGINS` | Env Var | `https://ai-resume-analyzer-puce-omega-38.vercel.app` | Exact Vercel origin (comma-separated if adding custom domains; no trailing `/`, never `*`). |
 | `HISTORY_ENABLED` | Env Var | `true` | Enables user-scoped Analysis History & Career Insights. |
 | `RESUMEAI_ENV` | Env Var | `production` | Set in `Dockerfile` (Cloud Run also injects `K_SERVICE`). |
-| `AUTH_TOKEN_TTL_SECONDS` | Env Var *(optional)* | `604800` | 7-day JWT session lifetime. |
+| `ONNX_MODEL_DIR` | Env Var | `/app/.onnx-cache/all-MiniLM-L6-v2` | Set in `Dockerfile`; points to build-cached ONNX weights & `tokenizer.json`. |
+| `SEMANTIC_ONNX_VARIANT` | Env Var *(optional)* | `fp32` (or `int8`) | `fp32` default; `int8` lowers peak RAM further if needed. |
+| `AUTH_TOKEN_TTL_SECONDS` | Env Var *(optional)* | `604800` | 7-day bearer token lifetime. |
 | `MAX_JOB_DESCRIPTION_CHARS` | Env Var *(optional)* | `10000` | Maximum characters accepted in `job_description`. |
 | `RATE_LIMIT_WINDOW_SECONDS` / `_AUTH_MAX` / `_PARSE_MAX` / `_HISTORY_MAX` | Env Var *(optional)* | `60` / `15` / `10` / `60` | Per-instance sliding-window rate limits. |
 
 ---
 
-## 4. Docker Build & Local Container Test Commands
+## 4. Local Docker Build & Test Commands
 
-Run from the repository root (`AI Resume Analyzer/`) once Docker Desktop is running:
+Run from the repository root (`AI Resume Analyzer/`) with Docker Desktop running. Pass `DATABASE_URL` via a gitignored `--env-file` (`backend/.env`) rather than inline CLI flags so credentials never enter shell history:
 
 ```powershell
 # 1. Build the production image (installs locked deps + ONNX Runtime + pre-caches MiniLM ONNX weights)
 docker build -t resumeai-api .
 
-# 2. Run locally against port 8080 (replace placeholder values; never commit real secrets)
+# 2. Run locally under a 512 MB cap using backend/.env (never commit real secrets)
+$env:LOCAL_AUTH_SECRET = python -c "import secrets; print(secrets.token_urlsafe(48))"
 docker run --rm -p 8080:8080 `
+  --memory 512m --memory-swap 512m `
+  --env-file backend/.env `
   -e PORT=8080 `
   -e RESUMEAI_ENV=production `
   -e HISTORY_ENABLED=true `
-  -e AUTH_SECRET_KEY="replace-with-32-plus-char-random-secret-key" `
-  -e DATABASE_URL="postgresql://user:pass@host/neondb?sslmode=require" `
+  -e AUTH_SECRET_KEY="$env:LOCAL_AUTH_SECRET" `
   -e CORS_ORIGINS="http://127.0.0.1:5173,https://ai-resume-analyzer-puce-omega-38.vercel.app" `
   resumeai-api
 
@@ -114,22 +103,22 @@ curl -i http://127.0.0.1:8080/api/health
 
 ---
 
-## 5. Google Cloud Run Deployment Commands
+## 5. Optional Google Cloud Run Deployment Commands (Not Active)
 
-1. **Enable required Google Cloud APIs (once per project):**
+1. **Enable required Google Cloud APIs (once per billing-enabled project):**
    ```bash
    gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com
    ```
 
-2. **Store secrets in Secret Manager (never pass raw secrets into source files):**
+2. **Store secrets in Secret Manager without exposing credentials in shell command arguments:**
    ```bash
-   # Generate and store AUTH_SECRET_KEY
+   # Generate and store AUTH_SECRET_KEY directly from Python stdout
    python -c "import secrets; print(secrets.token_urlsafe(48), end='')" | \
      gcloud secrets create resumeai-auth-secret --data-file=-
 
-   # Store Neon DATABASE_URL (paste your Neon connection string without trailing newline)
-   printf '%s' 'postgresql://<user>:<password>@<neon-host>/<dbname>?sslmode=require' | \
-     gcloud secrets create resumeai-database-url --data-file=-
+   # Read Neon DATABASE_URL silently from stdin (prevents shell history capture)
+   IFS= read -rs NEON_DB_URL && printf '%s' "$NEON_DB_URL" | \
+     gcloud secrets create resumeai-database-url --data-file=- && unset NEON_DB_URL
    ```
 
 3. **Grant the Cloud Run runtime service account access to both secrets:**
@@ -143,7 +132,7 @@ curl -i http://127.0.0.1:8080/api/health
      --member="serviceAccount:${SERVICE_ACCOUNT}" --role="roles/secretmanager.secretAccessor"
    ```
 
-4. **Build and deploy from repository root:**
+4. **Build and deploy from repository root (reconciled with `--memory 1Gi --concurrency 10`):**
    ```bash
    gcloud run deploy resumeai-api \
      --source . \
@@ -153,7 +142,7 @@ curl -i http://127.0.0.1:8080/api/health
      --allow-unauthenticated \
      --port 8080 \
      --cpu 2 \
-     --memory 2Gi \
+     --memory 1Gi \
      --concurrency 10 \
      --timeout 300 \
      --min-instances 0 \
@@ -162,23 +151,11 @@ curl -i http://127.0.0.1:8080/api/health
      --set-secrets "AUTH_SECRET_KEY=resumeai-auth-secret:latest,DATABASE_URL=resumeai-database-url:latest"
    ```
 
-5. Note the deployed Cloud Run HTTPS URL printed at the end (e.g., `https://resumeai-api-xxxxxxxxxx-uc.a.run.app`).
+5. If switching an existing frontend from Render to Cloud Run, update `VITE_API_URL` in Vercel to the Cloud Run HTTPS URL and trigger a Vercel **Redeploy**.
 
 ---
 
-## 6. Vercel `VITE_API_URL` Configuration
-
-1. Open your Vercel project (`ai-resume-analyzer`) → **Settings → Environment Variables**.
-2. Set `VITE_API_URL` for **Production** (and Preview if desired) to your exact Cloud Run URL with **no trailing slash**:
-   ```text
-   https://resumeai-api-xxxxxxxxxx-uc.a.run.app
-   ```
-3. Go to **Deployments → Redeploy** (Vite inlines `VITE_API_URL` at build time, so changing the variable requires a rebuild).
-4. Do not modify `CORS_ORIGINS` unless you add another Vercel/custom domain; if you do, append it comma-separated on Cloud Run and redeploy/update revision.
-
----
-
-## 7. Health-Check & Production Verification Steps
+## 6. Post-Deploy Verification Steps (If Deploying to Cloud Run)
 
 ```bash
 CLOUD_RUN_URL="https://<your-cloud-run-service-url>"
@@ -187,7 +164,7 @@ VERCEL_ORIGIN="https://ai-resume-analyzer-puce-omega-38.vercel.app"
 # 1. Health check (expect HTTP 200, status: "healthy", auth.configured: true, database.status: "connected")
 curl -i "${CLOUD_RUN_URL}/api/health"
 
-# 2. CORS OPTIONS preflight check (expect Access-Control-Allow-Origin: https://ai-resume-analyzer-puce-omega-38.vercel.app)
+# 2. CORS OPTIONS preflight check
 curl -i -X OPTIONS "${CLOUD_RUN_URL}/api/history" \
   -H "Origin: ${VERCEL_ORIGIN}" \
   -H "Access-Control-Request-Method: GET" \
@@ -198,15 +175,9 @@ curl -i "${CLOUD_RUN_URL}/api/history"
 curl -i "${CLOUD_RUN_URL}/api/history/insights"
 ```
 
-In the live Vercel browser app (`https://ai-resume-analyzer-puce-omega-38.vercel.app`):
-1. Confirm the sidebar connection card shows **Connected to backend** (`System operational`).
-2. Create an account under **Analysis History**, upload a synthetic PDF + sample JD, and run **Analyze my resume**.
-3. Confirm skills, match scores, semantic score, requirements, and Card 03 (`rule-based-v1`) recommendations render cleanly.
-4. Open **Analysis History** and **Career Insights** and click **Refresh**; then open a second account in a private window to confirm strict isolation.
-
 ---
 
-## 8. Troubleshooting
+## 7. Troubleshooting
 
 | Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
@@ -214,14 +185,13 @@ In the live Vercel browser app (`https://ai-resume-analyzer-puce-omega-38.vercel
 | `/api/health` returns `database.status: "error"` | Invalid `DATABASE_URL`, missing `?sslmode=require`, or Neon network/credential mismatch | Verify Neon connection string in Secret Manager and ensure Cloud Run service account has `secretAccessor`. |
 | Browser blocks requests with CORS error | `CORS_ORIGINS` doesn't match exact Vercel origin (or has a trailing `/`) | Set `CORS_ORIGINS=https://ai-resume-analyzer-puce-omega-38.vercel.app` (no trailing `/`). |
 | Frontend displays `Backend API URL is not configured` | `VITE_API_URL` missing or not rebuilt on Vercel | Set `VITE_API_URL` in Vercel **Production** env vars and trigger a **Redeploy**. |
-| Container crashes with `Memory limit exceeded` | Cloud Run memory too low or multiple workers enabled | Set `--memory 512Mi` (or `1Gi` for higher concurrency) and keep `--workers 1`. |
+| Container crashes with `Memory limit exceeded` | Cloud Run memory too low or multiple workers enabled | Set `--memory 1Gi` (or `512Mi` with lower `--concurrency`) and keep `--workers 1`. |
 
 ---
 
-## 9. Expected Memory & Cost Profile
+## 8. Expected Memory & Billing Profile (Optional Cloud Run)
 
-- **Memory Footprint:** Python + FastAPI + PyMuPDF + ONNX Runtime + `all-MiniLM-L6-v2` FP32 peaks at **`275.3 MB` (`VmHWM`)** on single requests and **`~334 MB`** under 3x concurrent multi-page PDF load (`181.6 MB` with `SEMANTIC_ONNX_VARIANT=int8`), comfortably fitting within a **`512 MiB`** limit (`1 GiB` recommended on Cloud Run for high concurrency).
-- **Docker Image Footprint:** Reduced from `2.6 GB` (`661 MB` content) with PyTorch to **`982 MB` (`324 MB` content)** with ONNX FP32 (or **`716 MB` / `192 MB` content** with INT8).
-- **Google Cloud Run Costs & Card Requirement:** Cloud Run requires a Google Cloud Billing Account / credit card even for its Always Free tier (`180,000` vCPU-seconds, `360,000` GiB-seconds, ~2M requests/month). If you need **zero credit card** hosting, deploy the same `512 MB`-compatible backend on **Render Free Tier** paired with **Neon PostgreSQL** (note Render's 15-minute inactivity spin-down and ~30–60s cold wake).
-- **Neon PostgreSQL Costs:** Neon's free tier includes **0.5 GB storage** and auto-suspends compute after 5 minutes of inactivity (first query after idle takes ~1–3s to wake).
-- **Vercel Frontend:** Existing Hobby/free tier static hosting remains unchanged.
+- **Local Docker Memory Footprint:** Python + FastAPI + PyMuPDF + ONNX Runtime + `all-MiniLM-L6-v2` FP32 peaks at **`275.3 MB` (`VmHWM`)** on single requests, **`306,636 kB` (`~299.4 MB`)** with live Neon PostgreSQL, and **`341,564 kB` (`~333.6 MB`)** under 3x concurrent 2-page PDF load (`181.6 MB` with `SEMANTIC_ONNX_VARIANT=int8`).
+- **Docker Image Footprint:** `982 MB` disk (`324 MB` content) with ONNX FP32, or `716 MB` disk (`192 MB` content) with INT8.
+- **Google Cloud Billing Requirement:** Cloud Run requires an active **Google Cloud Billing Account / credit card** even when monthly usage stays within Always Free quotas (`180,000` vCPU-seconds, `360,000` GiB-seconds, `2 million` requests/month, plus Artifact Registry image storage). Cold starts after scale-to-zero vary by CPU allocation.
+- **Active Alternative Without a Credit Card:** Render Free (`https://resumeai-api-gqox.onrender.com`) + Neon PostgreSQL + Vercel is the currently deployed, credit-card-free stack.

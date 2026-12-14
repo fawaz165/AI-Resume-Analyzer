@@ -1,4 +1,4 @@
-"""Remove personal contact details from text before it leaves the analysis pipeline (e.g. to the LLM)."""
+"""Remove personal contact details (emails, phone numbers, and URLs) from resume text previews."""
 import re
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")

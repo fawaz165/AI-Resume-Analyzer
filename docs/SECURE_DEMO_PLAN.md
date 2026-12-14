@@ -1,78 +1,90 @@
 # Security Audit & Secure Demonstration Plan
 
-> **Security Posture:** ResumeAI includes foundational input validation, PII redaction before LLM inference, parameterized SQLite queries, exact-origin CORS (`allow_credentials=False`), and `HISTORY_ENABLED=false` for public/demo launches. **The public demo is NOT production-secure**—it lacks user authentication and API rate limiting.
+> **Security Posture:** ResumeAI implements salted `scrypt` password hashing, custom HMAC-SHA256 (`HS256`) signed bearer tokens, per-user `user_id` database isolation, parameterized SQLite/PostgreSQL queries, sliding-window rate limiting, `/api/*` `no-store`/`nosniff` headers, exact-origin CORS (`allow_credentials=False`), and validated transient PDF parsing. **This application has not undergone an independent third-party security audit or penetration test and should not be treated as enterprise-certified.**
 
 ---
 
-## 1. Current Live Demo vs. Prepared Cloud Config
+## 1. Current Deployed Architecture (`a7a6db5`)
 
-- **Active Public Demo Architecture:**
-  - **Frontend:** React + Vite deployed on **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`).
-  - **Backend & AI:** Local FastAPI (`127.0.0.1:8000`), MiniLM embeddings (`all-MiniLM-L6-v2`), deterministic rule-based recommendations (`rule-based-v1`), and Vite dev server (`127.0.0.1:5173`) running on the developer's Windows laptop, started manually via [start_resumeai.bat](../start_resumeai.bat) -> [resumeai_autostart.ps1](../resumeai_autostart.ps1) (no automatic Windows startup).
-  - **Public Tunnel:** Persistent free `ngrok` static domain `negation-cotton-drew.ngrok-free.dev` forwarding `https://negation-cotton-drew.ngrok-free.dev` -> `http://127.0.0.1:8000`. **The developer's laptop must be powered on, awake, and online for public Vercel requests to succeed.**
-  - **Disabled History:** `HISTORY_ENABLED=false` is enforced on manual public demo launches so `/api/history*` returns HTTP `403`.
-- **Prepared Render Blueprint:** [render.yaml](../render.yaml) defines a cloud deployment layout without any external Ollama container dependency.
+- **Frontend:** React + Vite deployed on **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`).
+- **Backend API:** FastAPI on **Render Free (`512 MB`)** (`https://resumeai-api-gqox.onrender.com`), using `ONNX Runtime` FP32 (`all-MiniLM-L6-v2`) and deterministic in-process `rule-based-v1` recommendations (no `ngrok`, Ollama, DeepSeek, or developer laptop dependency).
+- **Production Persistence:** **Neon PostgreSQL** (`DATABASE_URL` with `?sslmode=require`) with `HISTORY_ENABLED=true`.
+  - **Authenticated requests:** Saved summaries are stored under the caller's `user_id`.
+  - **Anonymous requests (`POST /api/resumes/parse` without `Authorization`):** Processed statelessly and **never saved** to `analysis_history` (`analysis_id: null`, `created_at: null`).
 
 ---
 
-## 2. Security Audit (Verified Against Code)
+## 2. Security Controls Implemented (Verified Against Source Code)
 
-### 2.1 Controls Already Implemented
-- **History Kill-Switch:** `HISTORY_ENABLED=false` (set in `start_resumeai.bat` / `resumeai_autostart.ps1`, `start_project.bat`, `start_public_demo.bat`, and [render.yaml](../render.yaml)) skips SQLite writes and forces `/api/history*` to return HTTP `403` ([history.py](../backend/app/routes/history.py)).
-- **Upload & Input Validation:** [resume_parser.py](../backend/app/services/resume_parser.py) saves no uploads to persistent disk storage (Starlette `SpooledTemporaryFile` keeps uploads in memory up to `1 MB` and may temporarily spool `1–5 MB` uploads to an OS temp file until closed), enforces `.pdf` suffix, `5 MB` max size (`413`), `%PDF-` magic bytes (`400`), encrypted PDF rejection (`422`), and generic error messages. [resumes.py](../backend/app/routes/resumes.py) rejects job descriptions over `MAX_JOB_DESCRIPTION_CHARS` (`10000` default -> `422`).
-- **PII Redaction & In-Process Recommendations:** [privacy.py](../backend/app/utils/privacy.py) masks emails, phones, profile URLs, and generic URLs; [recommendation_service.py](../backend/app/services/recommendation_service.py) generates recommendations deterministically in-process without outbound model calls.
-- **SQLite Scoping & Parameterization:** [history_db.py](../backend/app/database/history_db.py) uses `?`-parameterized queries and omits PDF bytes, `extracted_text`, `job_description`, and JD-quoting `requirements` (`_NOT_SAVED_TO_HISTORY`).
-- **CORS & Static Headers:** [main.py](../backend/app/main.py) disables cross-origin credentials (`allow_credentials=False`), restricts methods and headers (`Accept`, `Content-Type`, `ngrok-skip-browser-warning`), and enforces exact allowed origins (`CORS_ORIGINS` = Vercel + localhost Vite origins, no `*` wildcard).
+- **Password Hashing & Timing Equalization ([auth_service.py](../backend/app/services/auth_service.py)):**
+  - Passwords (`8–128` chars) are hashed using `hashlib.scrypt` (`N=16384`, `r=8`, `p=1`, `dklen=32`) with a fresh 16-byte CSPRNG salt and verified with `hmac.compare_digest`.
+  - Unknown-email logins execute `_DUMMY_DIGEST` `scrypt` work (`verify_dummy_password`) to reduce user-enumeration timing differences.
+- **HMAC-SHA256 Signed Bearer Tokens & Fail-Closed Production Secret ([auth_service.py](../backend/app/services/auth_service.py), [config.py](../backend/app/config.py)):**
+  - `create_access_token` issues custom compact `HS256` (`header.payload.signature`) bearer tokens (`sub`, `email`, `name`, `iat`, `exp`, `jti`) verified via Python stdlib `hmac` + `hashlib.sha256` (no cookies; `Authorization: Bearer <token>`).
+  - In production (`RESUMEAI_ENV=production`, `RENDER`, `K_SERVICE`, etc.), `AUTH_SECRET_KEY` must be at least `32` characters; if missing or short, auth fails closed (`HTTP 503`) and `/api/health` reports `status: "degraded"`.
+- **Per-User History Isolation & Query Parameterization ([history.py](../backend/app/routes/history.py), [history_db.py](../backend/app/database/history_db.py)):**
+  - Every `/api/history*` endpoint requires `get_current_user` (`HTTP 401` when unauthenticated) and enforces `HISTORY_ENABLED` (`HTTP 403` when disabled).
+  - All SQL queries use `?` (SQLite) or `%s` (`psycopg` PostgreSQL) parameters and filter/delete strictly by `user_id` (legacy rows with `user_id IS NULL` are never returned to any user).
+- **Database Data Minimization ([resumes.py](../backend/app/routes/resumes.py), [history_db.py](../backend/app/database/history_db.py)):**
+  - `analysis_history` stores only `id`, `user_id`, `created_at`, `filename`, `total_pages`, `character_count`, `skills_json`, `skill_count`, `match_score`, `semantic_score`, `overall_score`, `semantic_status`, `matched_skills_json`, `missing_skills_json`, `job_skills_json`, `matched_skill_count`, `missing_skill_count`, `job_skill_count`, `related_skills_json`, `recommendations_json`, `recommendations_available`, `recommendations_status`, `recommendations_message`, and `recommendation_model`.
+  - Raw PDF bytes, `extracted_text`, `job_description`, and JD-quoting `requirements` (`_NOT_SAVED_TO_HISTORY`) are **never** written to `analysis_history`.
+- **Upload Validation, Transient Spooling & Short-TTL In-Memory Cache ([resume_parser.py](../backend/app/services/resume_parser.py), [resumes.py](../backend/app/routes/resumes.py)):**
+  - Rejects non-`.pdf` files (`400`), files over `5 MB` (`413`), missing `%PDF-` header (`400`), and encrypted PDFs (`422`); caps `job_description` at `MAX_JOB_DESCRIPTION_CHARS` (`10,000` default -> `422`).
+  - Starlette's `UploadFile` (`SpooledTemporaryFile`) keeps uploads `<= 1 MB` in memory and may briefly spool `1–5 MB` uploads to an OS temp file until `await file.close()` runs in `finally:`; `PyMuPDF` reads bytes in memory without saving PDFs to persistent application storage.
+  - `_analysis_cache` retains up to `8` completed payloads in memory for `600s` (`10` minutes), keyed by SHA-256 of `(user_id, extracted_text, normalized_jd)`.
+- **Rate Limiting, Security Headers & Exact-Origin CORS ([rate_limit.py](../backend/app/utils/rate_limit.py), [main.py](../backend/app/main.py)):**
+  - Sliding-window limits (`HTTP 429` + `Retry-After`) default to `15`/min (`auth`, per IP), `10`/min (`parse`, per `user_id` or IP), and `60`/min (`history`, per `user_id`).
+  - Middleware adds `Cache-Control: no-store`, `Pragma: no-cache`, and `X-Content-Type-Options: nosniff` to every `/api/*` response.
+  - `CORSMiddleware` restricts `allow_origins` to exact configured origins (no `*`), sets `allow_credentials=False`, and allows only `GET, POST, DELETE, OPTIONS` with headers `Accept, Content-Type, Cache-Control, Authorization`.
+- **Contact Redaction ([privacy.py](../backend/app/utils/privacy.py)):** `redact_contact_info()` masks emails, phone numbers, profile links, and URLs in text previews.
 
-### 2.2 Actual Security Risks Identified
+---
 
-| Severity | Finding | Code / Config Location | Impact |
+## 3. Historical Findings Resolved vs. Genuine Remaining Risks
+
+### 3.1 Previously Identified Findings Now Resolved
+- ~~Unauthenticated `/api/history*` access~~ → **Resolved:** `/api/history*` requires `Bearer` authentication (`401`) and enforces strict `user_id` ownership; anonymous `/api/resumes/parse` calls never persist to the database.
+- ~~No API rate limiting~~ → **Resolved:** `rate_limit.py` enforces per-scope sliding-window limits (`15` auth / `10` parse / `60` history per `60s`) with `429` + `Retry-After`.
+- ~~Missing API `no-store` / `nosniff` headers~~ → **Resolved:** `add_api_security_headers` middleware sets `Cache-Control: no-store`, `Pragma: no-cache`, and `X-Content-Type-Options: nosniff` on `/api/*`.
+- ~~Laptop / `ngrok` tunnel / external LLM exposure~~ → **Resolved:** Hosted on Render Free + Neon PostgreSQL (`?sslmode=require`), with deterministic in-process `rule-based-v1` recommendations and local ONNX FP32 embeddings.
+
+### 3.2 Remaining Security Risks & Operational Limitations
+
+| Severity | Finding | Code / Config Location | Impact & Practical Note |
 | :--- | :--- | :--- | :--- |
-| **Critical** *(if history enabled)* | **No authentication or per-user ownership** | [history.py](../backend/app/routes/history.py), [history_db.py](../backend/app/database/history_db.py) | If `HISTORY_ENABLED=true` on a shared host, any caller can list saved filenames/scores/recommendations and delete records. Must remain `false` publicly. |
-| **High** | **No rate limiting or concurrency cap** | [resumes.py](../backend/app/routes/resumes.py) | Unthrottled `POST /api/resumes/parse` calls can saturate CPU/RAM via MiniLM across the `ngrok` tunnel. |
-| **Medium** | **Public OpenAPI docs & missing API response headers** | [main.py](../backend/app/main.py), [render.yaml](../render.yaml) | `/docs` and `/openapi.json` remain enabled; API responses lack `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. |
-| **Medium** | **Unencrypted SQLite & in-memory cache retention** | [history_db.py](../backend/app/database/history_db.py), [resumes.py](../backend/app/routes/resumes.py) | Local `analysis_history` has no TTL expiry or app-level encryption (filenames and recommendations can hold personal info); `_analysis_cache` retains up to `8` payloads for `600s`. |
-| **Low** | **CORS does not stop non-browser callers & proxy header trust** | [main.py](../backend/app/main.py), [render.yaml](../render.yaml) | `curl`/scripts bypass CORS, and `--forwarded-allow-ips='*'` trusts forwarded headers if deployed outside a trusted proxy. |
+| **Medium** | **Public OpenAPI / Swagger endpoints enabled** | [main.py](../backend/app/main.py), live `https://resumeai-api-gqox.onrender.com` | Verified live: `GET /docs` and `GET /openapi.json` return `HTTP 200` publicly, exposing endpoint schemas. |
+| **Medium** | **No retention TTL pruning or account/bulk deletion** | [history_db.py](../backend/app/database/history_db.py), [auth.py](../backend/app/routes/auth.py) | Saved `analysis_history` rows (including filenames, which can contain a user's name) persist indefinitely until deleted individually (`DELETE /api/history/{id}`); no account-deletion endpoint exists. |
+| **Medium** | **No password reset, email verification, or token revocation** | [auth.py](../backend/app/routes/auth.py), [auth_service.py](../backend/app/services/auth_service.py) | Any synthetic/test email format passes registration; issued `HS256` tokens stay valid until `exp` (`7` days default) even after client-side logout. |
+| **Medium** | **Frontend bearer token stored in `localStorage`** | [api.js](../frontend/src/services/api.js) | `resumeai_auth_token` in `window.localStorage` would be readable by scripts if an XSS vulnerability were ever introduced (unlike `HttpOnly` cookies). |
+| **Low–Medium** | **In-memory single-worker rate limiting & proxy header trust** | [rate_limit.py](../backend/app/utils/rate_limit.py), [render.yaml](../render.yaml) | Rate-limit counters reset on container restart/cold wake and are not shared across multiple workers; `--forwarded-allow-ips='*'` trusts `X-Forwarded-For` from Render's proxy (unsafe if exposed directly without a trusted proxy). |
+| **Low** | **CORS does not restrict non-browser clients & no app-level DB encryption** | [main.py](../backend/app/main.py), [history_db.py](../backend/app/database/history_db.py) | `curl`/scripts bypass CORS; DB values rely on Neon transport TLS (`sslmode=require`) and provider storage encryption rather than application-layer column encryption. |
 
 ---
 
-## 3. Recommended Target Production Architecture
+## 4. Synthetic Live Website Demonstration Checklist
 
-```mermaid
-flowchart TD
-    User["User Browser (HTTPS Only)"] --> Static["Static Frontend (Security Headers)"]
-    User --> Proxy["API Gateway or Reverse Proxy (Auth and Rate Limit)"]
-    Proxy --> API["FastAPI Backend (CORS_ORIGINS and No-Store)"]
-    API --> Parser["Transient PDF and Requirement Pipeline"]
-    API --> Rules["Rule-Based Recommendations"]
-    API --> DB[("Scoped SQLite DB (owner_id and Retention TTL)")]
-```
+Use **only synthetic PDF resumes and generic job descriptions** during public or recorded demonstrations—never upload personal candidate resumes.
 
-- **Keep `HISTORY_ENABLED=false`** until authentication and per-user `owner_id` filtering are implemented.
-
----
-
-## 4. Minimal Synthetic Demo Checklist
-
-Run public or recorded demonstrations solely with **synthetic PDFs and generic job descriptions**—never with personal resumes or your local `backend/data/resumeai.db`.
-
-1. Launch manually via **[start_resumeai.bat](../start_resumeai.bat)** (`HISTORY_ENABLED=false`, `127.0.0.1:8000` + `127.0.0.1:5173` + `ngrok` domain `negation-cotton-drew.ngrok-free.dev`).
-2. Verify `GET /api/health` returns `200` (`"status": "healthy"`).
-3. Verify `GET /api/history` returns `403` (`"Analysis history is disabled on this server."`).
-4. Verify uploaded synthetic PDFs leave zero files in `backend/data/` while `HISTORY_ENABLED=false`.
+1. **Verify live backend health:**
+   ```bash
+   curl -i https://resumeai-api-gqox.onrender.com/api/health
+   ```
+   Confirm `HTTP 200`, `"status": "healthy"`, `"auth": {"configured": true}`, `"database": {"status": "connected", "backend": "postgresql", "persistent": true}`, and `"recommendations": {"engine": "rule-based-v1"}` *(allow ~30–60s if Render Free was sleeping after 15 min idle)*.
+2. **Verify unauthenticated history protection:**
+   ```bash
+   curl -i https://resumeai-api-gqox.onrender.com/api/history
+   ```
+   Confirm `HTTP 401`.
+3. **Open the live Vercel frontend:** `https://ai-resume-analyzer-puce-omega-38.vercel.app/`
+   - Confirm the sidebar reports **Connected to backend** / **System operational**.
+4. **Test stateless anonymous parse:** Upload a synthetic PDF + sample JD while signed out; confirm scores and `rule-based-v1` recommendations render without creating any history entry.
+5. **Test authenticated history & isolation:** Sign in with a demo account, run an analysis, confirm it appears in **Analysis History** and **Career Insights**, and optionally verify in a private window that a second demo account cannot view or delete the first account's record. Clean up any demo history items via **Delete** afterward.
 
 ---
 
-## 5. Production Hardening Roadmap (Not Applied)
+## 5. Future Hardening Recommendations (Not Yet Implemented)
 
-### 5.1 Mandatory Before Public Production Deployment
-1. **Authentication & Session Control:** Require verified user tokens (OAuth/OIDC or JWT via reverse proxy/gateway) on `/api/resumes/parse` and `/api/history*`.
-2. **Per-User History Isolation:** Add an `owner_id` column and index to `analysis_history`, scoping `list`, `insights`, `get`, and `delete` queries to the caller.
-3. **API Rate Limiting & Queue Bounds:** Enforce per-IP/per-user limits (e.g., `5–10` parse calls/min) (`429`/`503`).
-4. **Data Retention & Deletion:** Add scheduled pruning (e.g., 30-day TTL on `analysis_history`) and a user delete-all endpoint.
-5. **API Security Headers & Cache Control:** Add `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` to API responses and disable `/docs` / `/openapi.json` in production.
-
-### 5.2 Optional Improvements
-- **Structured Logging Guardrails:** Enforce a logging filter ensuring request bodies, filenames, `extracted_text`, and `job_description` never enter logs.
-- **Proxy Header Restriction:** [render.yaml](../render.yaml) uses `--forwarded-allow-ips='*'` because Render proxy IPs are not specified in this repository. Only use `'*'` when the backend is reachable exclusively through a trusted reverse proxy; otherwise restrict `--forwarded-allow-ips` to known trusted proxy CIDRs or omit it so Uvicorn keeps its `127.0.0.1` default.
-- **Database Encryption at Rest:** Use encrypted-at-rest volumes or SQLCipher if compliance requires application-layer encryption.
+1. **Disable Public OpenAPI in Production:** Set `docs_url=None`, `redoc_url=None`, `openapi_url=None` when `is_production_env()` is `True`.
+2. **Account Lifecycle & Data Retention:** Add email verification, password reset, a user delete-account / delete-all-history endpoint, and scheduled retention pruning on `analysis_history`.
+3. **Token Revocation / `HttpOnly` Cookies:** Add server-side session/revocation tracking (or `HttpOnly; Secure; SameSite` cookies with CSRF protection) if moving beyond `localStorage` bearer tokens.
+4. **Shared Rate Limiting & Structured Logging Redaction:** Move rate-limit counters to Redis if scaling beyond `--workers 1`, and enforce log filters so filenames and request inputs never enter log sinks.
