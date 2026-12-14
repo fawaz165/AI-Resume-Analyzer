@@ -51,6 +51,8 @@ instance/
 # AI model caches and weights (downloaded at setup/build time, never committed)
 .hf-cache/
 **/.hf-cache/
+.onnx-cache/
+**/.onnx-cache/
 .huggingface/
 huggingface/
 **/sentence_transformers/

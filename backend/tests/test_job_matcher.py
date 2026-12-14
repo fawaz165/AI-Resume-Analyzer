@@ -354,14 +354,15 @@ def test_retry_for_identical_resume_and_jd_avoids_duplicate_inference(monkeypatc
     assert any("Reusing cached analysis result" in rec.message for rec in caplog.records)
 
 
-def test_concurrent_cold_start_initialization_completes_before_sklearn_import(monkeypatch):
+def test_concurrent_cold_start_initialization_completes_before_inference(monkeypatch):
     reset_embedding_model_cache()
     init_started = threading.Event()
     concurrent_started = threading.Event()
     init_finished = threading.Event()
     init_calls = 0
     init_count_lock = threading.Lock()
-    sklearn_import_after_init: list[bool] = []
+    numpy_import_after_init: list[bool] = []
+    encode_after_init: list[bool] = []
 
     class SlowInitFakeModel(FakeEmbeddingModel):
         def __init__(self, model_name: str = "all-MiniLM-L6-v2", **kwargs) -> None:
@@ -374,11 +375,15 @@ def test_concurrent_cold_start_initialization_completes_before_sklearn_import(mo
             super().__init__(model_name)
             init_finished.set()
 
+        def encode(self, chunks):
+            encode_after_init.append(init_finished.is_set())
+            return super().encode(chunks)
+
     original_import = builtins.__import__
 
     def tracking_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name.startswith("sklearn.metrics.pairwise"):
-            sklearn_import_after_init.append(init_finished.is_set())
+        if name == "numpy" and threading.current_thread() is not threading.main_thread():
+            numpy_import_after_init.append(init_finished.is_set())
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(job_matcher, "SentenceTransformer", SlowInitFakeModel)
@@ -416,9 +421,24 @@ def test_concurrent_cold_start_initialization_completes_before_sklearn_import(mo
     assert errors == []
     assert init_calls == 1
     assert len(results) == 3
-    assert len(sklearn_import_after_init) == 3
-    assert all(sklearn_import_after_init)
+    assert len(numpy_import_after_init) == 3
+    assert all(numpy_import_after_init)
+    assert len(encode_after_init) == 6
+    assert all(encode_after_init)
     for res in results:
         assert res.semantic_status == "available"
         assert isinstance(res.semantic_score, float)
         assert isinstance(res.overall_score, float)
+
+
+def test_onnx_variant_and_cache_dir_helpers(monkeypatch, tmp_path):
+    monkeypatch.setenv("ONNX_MODEL_DIR", str(tmp_path / "custom-onnx"))
+    monkeypatch.setenv("SEMANTIC_ONNX_VARIANT", "int8")
+    assert job_matcher.get_onnx_cache_dir() == tmp_path / "custom-onnx"
+    assert job_matcher.get_onnx_variant() == "int8"
+
+    monkeypatch.setenv("SEMANTIC_ONNX_VARIANT", "unknown-value")
+    assert job_matcher.get_onnx_variant() == "fp32"
+
+    with pytest.raises(FileNotFoundError):
+        job_matcher.ensure_onnx_model_files(local_files_only=True)

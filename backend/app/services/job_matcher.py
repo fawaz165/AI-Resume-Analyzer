@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 import logging
+import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -11,11 +13,21 @@ from app.services.skill_extractor import extract_skills
 logger = logging.getLogger("resumeai.timing")
 
 SEMANTIC_MODEL_NAME = "all-MiniLM-L6-v2"
+HF_MODEL_REPO = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_MAX_SEQ_LENGTH = 256
+DEFAULT_ENCODE_BATCH_SIZE = 8
 DEFAULT_CHUNK_WORDS = 160
 DEFAULT_CHUNK_OVERLAP = 30
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_ONNX_CACHE_DIR = BACKEND_DIR / ".onnx-cache" / SEMANTIC_MODEL_NAME
 
-# Kept None at import time so lazy loading avoids downloading/loading weights until needed
-# and tests can monkeypatch either this attribute or sentence_transformers.SentenceTransformer.
+_ONNX_VARIANT_FILES = {
+    "fp32": "onnx/model.onnx",
+    "int8": "onnx/model_quint8_avx2.onnx",
+}
+
+# Kept None at import time so lazy loading avoids loading model weights until needed
+# and tests can monkeypatch this attribute with a lightweight embedding test double.
 SentenceTransformer: Any = None
 _embedding_model: Any = None
 _model_lock = threading.Lock()
@@ -50,6 +62,109 @@ def reset_embedding_model_cache() -> None:
         _embedding_model = None
 
 
+def get_onnx_cache_dir() -> Path:
+    """Return directory storing cached ONNX weights and tokenizer.json for MiniLM."""
+    configured = os.getenv("ONNX_MODEL_DIR", "").strip()
+    if configured:
+        return Path(configured)
+    return DEFAULT_ONNX_CACHE_DIR
+
+
+def get_onnx_variant() -> str:
+    """Return configured ONNX weight variant ('fp32' default, or 'int8')."""
+    variant = os.getenv("SEMANTIC_ONNX_VARIANT", "fp32").strip().lower()
+    return variant if variant in _ONNX_VARIANT_FILES else "fp32"
+
+
+def ensure_onnx_model_files(
+    cache_dir: Path | None = None,
+    variant: str | None = None,
+    local_files_only: bool = False,
+) -> tuple[Path, Path]:
+    """Resolve local tokenizer.json and ONNX weights, downloading from Hugging Face only if missing."""
+    model_dir = cache_dir or get_onnx_cache_dir()
+    selected_variant = variant if variant in _ONNX_VARIANT_FILES else get_onnx_variant()
+    onnx_relpath = _ONNX_VARIANT_FILES[selected_variant]
+
+    tokenizer_path = model_dir / "tokenizer.json"
+    onnx_path = model_dir / onnx_relpath
+    if tokenizer_path.is_file() and tokenizer_path.stat().st_size > 0 and onnx_path.is_file() and onnx_path.stat().st_size > 0:
+        return tokenizer_path, onnx_path
+
+    if local_files_only:
+        raise FileNotFoundError(f"ONNX model cache missing in {model_dir}")
+
+    from huggingface_hub import hf_hub_download
+
+    model_dir.mkdir(parents=True, exist_ok=True)
+    for relpath in ("tokenizer.json", onnx_relpath):
+        target = model_dir / relpath
+        if not target.is_file() or target.stat().st_size == 0:
+            hf_hub_download(
+                repo_id=HF_MODEL_REPO,
+                filename=relpath,
+                local_dir=str(model_dir),
+            )
+    return tokenizer_path, onnx_path
+
+
+class _OnnxMiniLMEmbedder:
+    """CPU-lightweight ONNX Runtime + tokenizers implementation of all-MiniLM-L6-v2."""
+
+    def __init__(self, model_name: str = SEMANTIC_MODEL_NAME, local_files_only: bool = True) -> None:
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        self.model_name = model_name
+        tokenizer_path, onnx_path = ensure_onnx_model_files(local_files_only=local_files_only)
+
+        self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self._tokenizer.enable_truncation(max_length=DEFAULT_MAX_SEQ_LENGTH)
+        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.enable_cpu_mem_arena = True
+        opts.enable_mem_pattern = True
+        self._session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        self._input_names = {inp.name for inp in self._session.get_inputs()}
+
+    def encode(self, chunks: list[str] | tuple[str, ...]) -> Any:
+        import numpy as np
+
+        items = list(chunks)
+        if not items:
+            return np.empty((0, 384), dtype=np.float32)
+
+        batch_vectors: list[Any] = []
+        for start in range(0, len(items), DEFAULT_ENCODE_BATCH_SIZE):
+            batch = items[start : start + DEFAULT_ENCODE_BATCH_SIZE]
+            encodings = self._tokenizer.encode_batch(batch)
+            input_ids = np.array([enc.ids for enc in encodings], dtype=np.int64)
+            attention_mask = np.array([enc.attention_mask for enc in encodings], dtype=np.int64)
+            feeds: dict[str, Any] = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+            }
+            if "token_type_ids" in self._input_names:
+                feeds["token_type_ids"] = np.array([enc.type_ids for enc in encodings], dtype=np.int64)
+
+            token_embeddings = self._session.run(None, feeds)[0]
+            mask_expanded = attention_mask[:, :, None].astype(np.float32)
+            summed = (token_embeddings * mask_expanded).sum(axis=1)
+            counts = np.clip(mask_expanded.sum(axis=1), a_min=1e-9, a_max=None)
+            pooled = summed / counts
+            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+            batch_vectors.append(pooled / np.clip(norms, a_min=1e-12, a_max=None))
+
+        return batch_vectors[0] if len(batch_vectors) == 1 else np.vstack(batch_vectors)
+
+
 def _instantiate_embedding_model(cls: Any) -> Any:
     """Load cached local model first to avoid HuggingFace Hub round-trips, downloading only if absent."""
     try:
@@ -59,7 +174,10 @@ def _instantiate_embedding_model(cls: Any) -> Any:
         return cls(SEMANTIC_MODEL_NAME)
     except Exception:
         logger.info("Local cache miss for %s; downloading/loading model once.", SEMANTIC_MODEL_NAME)
-        return cls(SEMANTIC_MODEL_NAME)
+        try:
+            return cls(SEMANTIC_MODEL_NAME, local_files_only=False)
+        except TypeError:
+            return cls(SEMANTIC_MODEL_NAME)
 
 
 def _get_embedding_model() -> Any:
@@ -69,11 +187,7 @@ def _get_embedding_model() -> Any:
     with _model_lock:
         if _embedding_model is None:
             start = time.perf_counter()
-            cls = SentenceTransformer
-            if cls is None:
-                from sentence_transformers import SentenceTransformer as _SentenceTransformer
-
-                cls = _SentenceTransformer
+            cls = SentenceTransformer if SentenceTransformer is not None else _OnnxMiniLMEmbedder
             _embedding_model = _instantiate_embedding_model(cls)
             logger.info(
                 "Loaded embedding model %s in %.2fs",
@@ -130,6 +244,14 @@ def _mean_normalized_embedding(model: Any, chunks: list[str], np: Any) -> Any:
     return pooled
 
 
+def _cosine_similarity(vec_a: Any, vec_b: Any, np: Any) -> float:
+    norm_a = float(np.linalg.norm(vec_a))
+    norm_b = float(np.linalg.norm(vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return float(np.dot(vec_a.ravel(), vec_b.ravel()) / (norm_a * norm_b))
+
+
 def compute_semantic_similarity(
     resume_text: str | None,
     job_description: str | None,
@@ -142,11 +264,10 @@ def compute_semantic_similarity(
 
     total_start = time.perf_counter()
     try:
-        # Complete lazy model initialization under _model_lock before importing sklearn
-        # so cold-start requests cannot race with sentence_transformers' internal imports.
+        # Complete lazy model initialization under _model_lock before importing numpy/running inference
+        # so cold-start requests wait cleanly for single-instance initialization.
         model = _get_embedding_model()
         import numpy as np
-        from sklearn.metrics.pairwise import cosine_similarity
 
         encode_start = time.perf_counter()
         resume_vec = _mean_normalized_embedding(model, resume_chunks, np)
@@ -154,7 +275,7 @@ def compute_semantic_similarity(
         if resume_vec is None or job_vec is None:
             return None, "unavailable"
 
-        similarity = float(cosine_similarity(resume_vec, job_vec)[0][0])
+        similarity = _cosine_similarity(resume_vec, job_vec, np)
         clamped = max(0.0, min(1.0, similarity))
         score = round(clamped * 100, 1)
         logger.info(
