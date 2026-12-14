@@ -1,0 +1,49 @@
+# Git and CI metadata
+.git
+.github
+.gitignore
+.gitattributes
+
+# Frontend (deployed separately on Vercel)
+frontend
+
+# Docs, local scripts, and Render config
+docs
+deploy
+*.md
+*.bat
+*.ps1
+render.yaml
+.resumeai-*.pid
+
+# Python local environments, caches, and tests
+backend/venv
+backend/.venv
+backend/tests
+backend/.pytest_cache
+backend/.hf-cache
+backend/**/__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+
+# Local databases, uploads, and environment secrets
+backend/data
+backend/.env
+backend/.env.*
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+*.pdf
+*.log
+*.tmp
+
+# IDE and OS files
+.vscode
+.idea
+.vs
+.DS_Store
+Thumbs.db

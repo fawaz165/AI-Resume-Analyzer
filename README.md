@@ -1,6 +1,6 @@
 # AI Resume Analyzer & Job Matching System (ResumeAI)
 
-A full-stack, privacy-conscious resume analysis and job-matching web application. Upload a PDF resume and paste a target job description to get canonical skill extraction, prioritized job-requirement checks (*must-have*, *nice-to-have*, and *unspecified*), semantic similarity via MiniLM embeddings (`all-MiniLM-L6-v2`), optional grounded recommendations via Ollama (`deepseek-r1:1.5b`), and persistent SQLite/PostgreSQL analytics.
+A full-stack, privacy-conscious resume analysis and job-matching web application. Upload a PDF resume and paste a target job description to get canonical skill extraction, prioritized job-requirement checks (*must-have*, *nice-to-have*, and *unspecified*), semantic similarity via MiniLM embeddings (`all-MiniLM-L6-v2`), deterministic grounded recommendations (`rule-based-v1`), and persistent SQLite/PostgreSQL analytics.
 
 - **Frontend URL (Vercel):** https://ai-resume-analyzer-puce-omega-38.vercel.app/
 - **GitHub Repository:** https://github.com/fawaz165/AI-Resume-Analyzer
@@ -20,7 +20,7 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 
 ### 2. Analysis Results, Recommendations & Skill Gaps
 ![ResumeAI overall score, semantic similarity, AI recommendations, and skill gaps](docs/Images/02-analysis-results.png)
-*Inspect the `40/60` hybrid score, MiniLM semantic similarity, validated `deepseek-r1:1.5b` recommendations, and must-have vs. nice-to-have gap analysis.*
+*Inspect the `40/60` hybrid score, MiniLM semantic similarity, actionable recommendations, and must-have vs. nice-to-have gap analysis.*
 
 ### 3. Analysis History & Career Insights
 
@@ -37,7 +37,7 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 - **Canonical Skill & Related-Evidence Extraction:** Detects **`139` canonical skills across `8` categories** (*Programming Languages*, *Frameworks & Libraries*, *AI & Machine Learning*, *Databases*, *Cloud*, *DevOps*, *Networking*, and *Design & UX*), plus adjacent skill evidence mapped separately without inflating exact scores.
 - **Structured Requirement Priority Classification:** Evaluates job-description lines into **`mandatory`** (*must-have*), **`nice_to_have`**, or **`unspecified`** priority—handling section headers (`Required Skills`, `Must-have Skills`, `Essential Skills`, `Preferred Skills`, `Nice-to-have Skills`, `Optional Skills`, `Bonus Skills`), inline labels, and multiline lists while reconciling line counts cleanly with extracted requirement counts.
 - **Hybrid Scoring (`0.4` Exact + `0.6` Semantic):** Combines deterministic skill coverage (`match_score`) with chunked `sentence-transformers/all-MiniLM-L6-v2` cosine similarity (`semantic_score`). Scores are **project-specific matching indicators, not probabilities of getting hired**.
-- **Grounded Local LLM Recommendations (`deepseek-r1:1.5b`):** Runs up to `2` validated attempts in the demo launcher (`OLLAMA_THINK=true`, `OLLAMA_NUM_PREDICT=1024`, `120s` budget) with strict filtering for incomplete lines, `<think>` tags, prompt echoes, missing-skill claims, invented numbers, and duplicates—returning honest partial results (`1–2` items) rather than fabricated filler.
+- **Deterministic Grounded Recommendations (`rule-based-v1`):** Generates up to `3` actionable recommendations directly from matched/missing skills, transferable related-skill evidence, unverified mandatory requirements, semantic alignment scores, and role-appropriate portfolio checks—without inventing skills, numbers, or external API dependencies.
 - **Interactive Analytics Dashboard:** Code-split React 18 UI with Recharts visualizations, contact-masked resume text preview, reconciled requirement tallies, and optional local SQLite persistence (`backend/data/resumeai.db`).
 
 ---
@@ -48,10 +48,10 @@ All screenshots use synthetic/generic demo data rather than personal candidate r
 | :--- | :--- |
 | **Frontend** | React 18, Vite 6, Axios, Recharts, Lucide React, CSS3 |
 | **Backend** | Python 3.11 (`3.11.9` in CI/Render; `3.11.4` tested locally), FastAPI, Uvicorn, Pydantic, PyMuPDF (`fitz`), `sqlite3` (local), `psycopg` / PostgreSQL (production) |
-| **AI & ML** | `sentence-transformers` (`all-MiniLM-L6-v2`), `scikit-learn`, optional Ollama (`deepseek-r1:1.5b`) |
+| **AI & ML** | `sentence-transformers` (`all-MiniLM-L6-v2`), `scikit-learn`, deterministic recommendation engine (`rule-based-v1`) |
 | **Cloud Hosting** | Vercel static frontend (`VITE_API_URL`), Render FastAPI web service (`resumeai-api`) + Managed PostgreSQL (`resumeai-db`) |
 | **Testing & Tooling** | `pytest`, `httpx2`, `node --test`, GitHub Actions CI |
-| **Deployment Config** | Render Blueprint ([render.yaml](render.yaml)), Vercel config ([frontend/vercel.json](frontend/vercel.json)), Ollama Dockerfile ([deploy/ollama/Dockerfile](deploy/ollama/Dockerfile)) |
+| **Deployment Config** | Render Blueprint ([render.yaml](render.yaml)), Vercel config ([frontend/vercel.json](frontend/vercel.json)), Cloud Run ([Dockerfile](Dockerfile)) |
 
 ---
 
@@ -66,7 +66,7 @@ flowchart TD
     CloudAPI --> PDF["PyMuPDF PDF Extraction"]
     CloudAPI --> NLP["Skills and Requirement Classifier"]
     CloudAPI --> MiniLM["MiniLM Embeddings (all-MiniLM-L6-v2)"]
-    CloudAPI --> LLM["Optional Ollama Service (OLLAMA_BASE_URL)"]
+    CloudAPI --> Rules["Rule-Based Recommendations (rule-based-v1)"]
     CloudAPI --> PG[("Managed PostgreSQL (DATABASE_URL)")]
     LocalAPI --> SQLite[("Local SQLite (backend/data/resumeai.db)")]
 ```
@@ -76,7 +76,7 @@ flowchart TD
 2. **PDF Text Extraction:** `PyMuPDF` decodes pages from an in-memory buffer, removes icon glyphs, normalizes Unicode, optionally runs Tesseract OCR if available, and closes all handles without writing uploads to persistent storage.
 3. **Skill & Requirement Extraction:** Identifies resume and job skills (`139` catalog terms), related-skill evidence, and structured JD requirements (`mandatory`, `nice_to_have`, `unspecified`) along with unrecognized lines (which are excluded from scoring).
 4. **Hybrid Scoring:** Computes `match_score`, chunked `all-MiniLM-L6-v2` `semantic_score` (`160`-word chunks, `30`-word overlap), and weighted `overall_score = 0.4 * match_score + 0.6 * semantic_score`.
-5. **PII Redaction & Recommendations:** Masks emails, phone numbers, URLs, profile links, and heuristic first-line names before calling Ollama (`OLLAMA_BASE_URL`, when configured), then filters generated bullets for grounding and factual consistency. When Ollama is unconfigured or unavailable, recommendations degrade gracefully (`available: false`).
+5. **Rule-Based Recommendations (`rule-based-v1`):** Builds up to `3` grounded action items purely in-process from missing requirements/skills, related evidence, unverified bullets, and semantic score—no external LLM call or PII sharing required.
 6. **Response & History:** Returns analysis JSON to React and saves summary metadata (timestamps, scores, skill maps, recommendations—never raw PDFs or resume/JD text) to PostgreSQL or SQLite when `HISTORY_ENABLED=true`.
 
 ---
@@ -98,10 +98,10 @@ flowchart TD
 
 ## Local Setup & Cloud Deployment
 
-For production deployment to **Render (FastAPI + PostgreSQL)** and **Vercel (React/Vite)**—including required environment variables, database configuration, Ollama hosting requirements, and smoke-test verification—see **[DEPLOYMENT.md](DEPLOYMENT.md)**.
+For production deployment to **Render (FastAPI + PostgreSQL)** and **Vercel (React/Vite)**—including required environment variables, database configuration, model memory requirements, and smoke-test verification—see **[DEPLOYMENT.md](DEPLOYMENT.md)** (and **[DEPLOYMENT-CLOUD-RUN-PREP.md](DEPLOYMENT-CLOUD-RUN-PREP.md)** for Google Cloud Run + Neon).
 
 ### Local Development CLI Setup
-Prerequisites: **Python 3.11** (`3.11.4` tested locally; `3.11.9` pinned in CI/Render), **Node.js 22+**, and optionally **[Ollama](https://ollama.com/)** for local LLM recommendations.
+Prerequisites: **Python 3.11** (`3.11.4` tested locally; `3.11.9` pinned in CI/Render) and **Node.js 22+**.
 
 ```powershell
 # Backend (from repository root)
@@ -111,7 +111,6 @@ python -m venv venv
 .\venv\Scripts\pip install --index-url https://download.pytorch.org/whl/cpu -r requirements-torch-cpu.txt
 .\venv\Scripts\pip install -r requirements-lock.txt
 # Optional test deps: .\venv\Scripts\pip install -r requirements-dev-lock.txt
-ollama pull deepseek-r1:1.5b
 .\venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
 
 # Frontend (from repository root)
@@ -141,13 +140,12 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 - **Authentication & Per-User Data Isolation:** User accounts authenticate via salted `scrypt` password hashes and HMAC-SHA256 bearer tokens (`AUTH_SECRET_KEY`, minimum 32 chars in production). All `/api/history*` endpoints require authentication (`401` otherwise) and filter/delete strictly by `user_id`. Anonymous resume parses run statelessly and never write to the database.
 - **Rate Limiting & Security Headers:** Sliding-window rate limits (`RATE_LIMIT_AUTH_MAX`, `RATE_LIMIT_PARSE_MAX`, `RATE_LIMIT_HISTORY_MAX`) return `429` with `Retry-After` when exceeded, and `/api/*` responses include `Cache-Control: no-store`, `Pragma: no-cache`, and `X-Content-Type-Options: nosniff`.
 - **History & Database Persistence:** `analysis_history` never stores uploaded PDF bytes, extracted resume text, full JDs, or quoted JD lines—only user-scoped filenames, timestamps, counts, scores, skill maps, and recommendations. Production deployments use PostgreSQL (`DATABASE_URL`) with `HISTORY_ENABLED=true`; local development defaults to SQLite (`backend/data/resumeai.db`).
-- **Pre-LLM Redaction:** Emails, phone numbers, URLs, profile links, and heuristic first-line candidate names are masked before text is sent to Ollama.
+- **Contact Redaction Utility:** [privacy.py](backend/app/utils/privacy.py) (`redact_contact_info`) masks emails, phone numbers, URLs, and profile links for privacy-safe previews.
 
 ---
 
 ## Known Limitations & Planned Improvements
 
-- **Optional Cloud LLM Hosting:** `deepseek-r1:1.5b` requires a separate Ollama host (`deploy/ollama/`, 2–4 GB RAM + 5 GB disk). When `OLLAMA_BASE_URL` is unconfigured or unavailable, recommendations degrade gracefully (`available: false`) without affecting matching, scoring, or history.
 - **Single-Worker In-Memory Rate Limiter & Auth Scope:** Rate limiting is enforced in-memory per process; multi-worker deployments should add Redis-backed rate limiting or reverse-proxy throttling. Self-service password reset and email verification are not yet included.
 - **OCR & Matching Bounds:** Scanned image-only PDFs return HTTP `422` unless Tesseract OCR is installed; scoring is a matching heuristic based on the `139`-skill catalog and MiniLM cosine similarity, not a hiring prediction.
 
@@ -156,7 +154,7 @@ Automated tests run offline with deterministic model doubles and isolated tempor
 ## Detailed Documentation
 
 - [Technical Project Documentation](docs/PROJECT_DOCUMENTATION.md) — module map, scoring formulas, priority classifier, and test coverage
-- [Deployment Guide](DEPLOYMENT.md) — Render FastAPI + PostgreSQL deployment, Vercel frontend config, Ollama hosting requirements, and verification steps
+- [Deployment Guide](DEPLOYMENT.md) — Render FastAPI + PostgreSQL deployment, Vercel frontend config, and verification steps
 - [Security Audit & Secure Demo Plan](docs/SECURE_DEMO_PLAN.md) — threat audit, synthetic demo plan, and mandatory production controls
 
 ## License

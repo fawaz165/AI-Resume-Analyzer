@@ -1,4 +1,4 @@
-"""Environment-driven deployment settings: CORS, history toggle, input limits, LLM output hygiene."""
+"""Environment-driven deployment settings: CORS, history toggle, input limits, recommendation engine."""
 import importlib
 from io import BytesIO
 import json
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app import config
 import app.services.job_matcher as job_matcher
-from app.services.recommendation_service import _clean_llm_output, generate_recommendations
+from app.services.recommendation_service import RECOMMENDATION_ENGINE_NAME, generate_recommendations
 
 
 class _FakeEmbeddingModel:
@@ -19,20 +19,6 @@ class _FakeEmbeddingModel:
 
     def encode(self, chunks):
         return np.vstack([np.array([float("python" in c.lower()), 1.0]) for c in chunks])
-
-
-class _FakeHttpResponse:
-    def __init__(self, payload: dict) -> None:
-        self._raw = json.dumps(payload).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def read(self) -> bytes:
-        return self._raw
 
 
 def _make_pdf(text: str) -> bytes:
@@ -48,12 +34,6 @@ def _make_pdf(text: str) -> bytes:
 def fresh_client(monkeypatch):
     """Build a new app instance so module-level middleware picks up the patched environment."""
     monkeypatch.setattr(job_matcher, "SentenceTransformer", _FakeEmbeddingModel)
-    monkeypatch.setattr(
-        "app.services.recommendation_service.urllib.request.urlopen",
-        lambda req, timeout=150.0: _FakeHttpResponse(
-            {"response": "- Quantify the impact of your Python backend services with concrete metrics."}
-        ),
-    )
 
     def _build():
         import app.main as main_module
@@ -240,7 +220,8 @@ def test_production_ephemeral_storage_warning_when_sqlite_default_used(monkeypat
         with fresh_client() as client:
             health = client.get("/api/health").json()
             assert health["database"]["persistent"] is False
-            assert health["recommendations"]["configured"] is False
+            assert health["recommendations"]["configured"] is True
+            assert health["recommendations"]["engine"] == RECOMMENDATION_ENGINE_NAME
             assert health["auth"]["configured"] is False
             assert health["status"] == "degraded"
 
@@ -307,32 +288,14 @@ def test_max_job_description_chars_falls_back_on_bad_values(monkeypatch):
         assert config.max_job_description_chars() == config.DEFAULT_MAX_JOB_DESCRIPTION_CHARS
 
 
-def test_clean_llm_output_drops_lines_copied_from_resume_or_job_description():
-    resume = "Projects: Resume analyzer using PyMuPDF and sentence transformers."
-    job = "Requirements: Python and Docker. Familiarity with React is a plus."
-    raw = (
-        "- Resume analyzer using PyMuPDF and sentence transformers.\n"
-        "- Familiarity with React is a plus.\n"
-        "- Add a short React project to show you can meet the frontend expectations.\n"
-    )
-    assert _clean_llm_output(raw, source_texts=(resume, job)) == [
-        "Add a short React project to show you can meet the frontend expectations."
-    ]
-
-
-def test_generate_recommendations_reports_incomplete_when_model_only_echoes_input(monkeypatch):
+def test_generate_recommendations_succeeds_without_external_llm():
     resume = "Built dashboards with React and TypeScript for internal teams."
     job = "Familiarity with Kubernetes and AWS deployments is a strong plus."
-    monkeypatch.setattr(
-        "app.services.recommendation_service.urllib.request.urlopen",
-        lambda req, timeout=150.0: _FakeHttpResponse(
-            {"response": "- Built dashboards with React and TypeScript for internal teams.\n- Familiarity with Kubernetes and AWS deployments is a strong plus."}
-        ),
-    )
     result = generate_recommendations(resume_text=resume, job_description=job)
-    assert result.available is False
-    assert result.status == "incomplete"
-    assert result.recommendations == []
+    assert result.available is True
+    assert result.status == "available"
+    assert result.model == RECOMMENDATION_ENGINE_NAME
+    assert len(result.recommendations) >= 2
 
 
 def test_local_windows_launchers_enable_history_by_default():
@@ -385,3 +348,65 @@ def test_local_default_config_enables_history_and_authenticated_crud_workflow(mo
         deleted = client.delete(f"/api/history/{analysis_id}", headers=headers)
         assert deleted.status_code == 200
         assert client.get("/api/history", headers=headers).json()["total"] == 0
+
+
+def test_cloud_run_environment_enforces_production_auth_db_and_recommendation_config(monkeypatch, fresh_client):
+    from app.database import is_persistent_database_configured
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("RESUMEAI_ENV", raising=False)
+    monkeypatch.setenv("K_SERVICE", "resumeai-api")
+    monkeypatch.setenv("K_REVISION", "resumeai-api-00001")
+    monkeypatch.delenv("AUTH_SECRET_KEY", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert config.is_production_env() is True
+    assert config.is_auth_configured() is False
+    with monkeypatch.context() as sub:
+        sub.delenv("RESUMEAI_DB_PATH", raising=False)
+        assert is_persistent_database_configured() is False
+
+    # Missing AUTH_SECRET_KEY on Cloud Run must fail closed (503) and mark health degraded.
+    with fresh_client() as client:
+        health = client.get("/api/health").json()
+        assert health["status"] == "degraded"
+        assert health["auth"]["configured"] is False
+        assert health["recommendations"]["configured"] is True
+        assert health["recommendations"]["engine"] == RECOMMENDATION_ENGINE_NAME
+        assert health["recommendations"]["model"] == RECOMMENDATION_ENGINE_NAME
+        reg = client.post(
+            "/api/auth/register",
+            json={"email": "cloudrun@example.com", "password": "StrongPassword123"},
+        )
+        assert reg.status_code == 503
+
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    render_yaml = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    assert "OLLAMA_" not in render_yaml
+
+    # With valid Neon PostgreSQL URL, >=32-char AUTH_SECRET_KEY, and Vercel CORS, Cloud Run is healthy.
+    monkeypatch.setenv("AUTH_SECRET_KEY", "cloud-run-production-secret-key-at-least-32-chars")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-demo.us-east-2.aws.neon.tech/neondb?sslmode=require")
+    monkeypatch.setenv("CORS_ORIGINS", "https://ai-resume-analyzer-puce-omega-38.vercel.app")
+    assert config.is_auth_configured() is True
+    assert config.get_cors_origins() == ["https://ai-resume-analyzer-puce-omega-38.vercel.app"]
+
+
+def test_cloud_run_dockerfile_and_dockerignore_configuration():
+    repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
+
+    assert "FROM python:3.11.9-slim" in dockerfile
+    assert "requirements-torch-cpu.txt" in dockerfile
+    assert "https://download.pytorch.org/whl/cpu" in dockerfile
+    assert "requirements-lock.txt" in dockerfile
+    assert "SentenceTransformer('all-MiniLM-L6-v2')" in dockerfile
+    assert "PORT=8080" in dockerfile
+    assert "${PORT:-8080}" in dockerfile
+    assert "--workers 1" in dockerfile
+    assert "app.main:app" in dockerfile
+    assert "USER appuser" in dockerfile
+
+    for ignored in (".env", "backend/data", "frontend", "backend/venv", "*.db", "*.pdf"):
+        assert ignored in dockerignore

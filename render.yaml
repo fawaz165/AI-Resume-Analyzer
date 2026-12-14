@@ -3,7 +3,7 @@
 # The React/Vite frontend is hosted separately on Vercel and connects to this
 # backend via Vercel's VITE_API_URL environment variable.
 # See DEPLOYMENT.md for exact Render and Vercel setup steps, database plan notes,
-# and optional Ollama AI model hosting requirements.
+# and memory requirements.
 
 databases:
   # Managed PostgreSQL ensures analysis history and career insights persist
@@ -61,18 +61,3 @@ services:
         value: "604800"
       - key: MAX_JOB_DESCRIPTION_CHARS
         value: "10000"
-      # Optional private Ollama endpoint (e.g. http://resumeai-ollama:11434).
-      # Leave empty when no Ollama server is deployed; matching & scoring stay active
-      # and LLM recommendations gracefully degrade to "unavailable".
-      - key: OLLAMA_BASE_URL
-        value: ""
-      - key: OLLAMA_MODEL
-        value: deepseek-r1:1.5b
-      - key: OLLAMA_TIMEOUT_SECONDS
-        value: "240"
-      - key: OLLAMA_THINK
-        value: "true"
-      - key: OLLAMA_NUM_PREDICT
-        value: "1024"
-      - key: OLLAMA_MAX_ATTEMPTS
-        value: "3"

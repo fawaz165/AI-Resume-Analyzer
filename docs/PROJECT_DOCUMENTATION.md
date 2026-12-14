@@ -1,8 +1,8 @@
 # AI Resume Analyzer — Technical Documentation
 
-Technical reference for **ResumeAI** (`main`), covering system architecture, core backend/frontend modules, PDF extraction, hybrid scoring, requirement priority classification, LLM validation, testing, and privacy/security controls.
+Technical reference for **ResumeAI** (`main`), covering system architecture, core backend/frontend modules, PDF extraction, hybrid scoring, requirement priority classification, deterministic recommendations, testing, and privacy/security controls.
 
-> **Current Deployment Architecture:** The production static frontend runs on **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`), calling a locally hosted **FastAPI** backend (`127.0.0.1:8000`) with MiniLM and Ollama `deepseek-r1:1.5b` on the developer's Windows laptop via the persistent `ngrok` domain `negation-cotton-drew.ngrok-free.dev`. The laptop must be awake and online for public requests to work, and `HISTORY_ENABLED=false` is enforced on demo launches. Render configs ([render.yaml](../render.yaml), [DEPLOYMENT.md](../DEPLOYMENT.md), [deploy/ollama/Dockerfile](../deploy/ollama/Dockerfile)) are **prepared only and not deployed live**.
+> **Current Deployment Architecture:** The production static frontend runs on **Vercel** (`https://ai-resume-analyzer-puce-omega-38.vercel.app/`), calling a hosted **FastAPI** backend with MiniLM (`all-MiniLM-L6-v2`) and deterministic rule-based recommendations (`rule-based-v1`). Render configs ([render.yaml](../render.yaml), [DEPLOYMENT.md](../DEPLOYMENT.md)) and Cloud Run prep ([DEPLOYMENT-CLOUD-RUN-PREP.md](../DEPLOYMENT-CLOUD-RUN-PREP.md)) are prepared without any Ollama server dependency.
 
 ---
 
@@ -20,7 +20,7 @@ flowchart TD
     API --> PDF["PDF Parsing (PyMuPDF)"]
     API --> REQ["Skills and Requirement Classifier"]
     API --> MINILM["MiniLM Semantic Matcher"]
-    API --> LLM["Local Ollama (deepseek-r1:1.5b)"]
+    API --> RULES["Rule-Based Recommendations (rule-based-v1)"]
     API --> DB[("Local SQLite (disabled when HISTORY_ENABLED=false)")]
 ```
 
@@ -29,12 +29,12 @@ flowchart TD
 1. **Upload & Request Headers:** React sends a PDF (`<= 5 MB`) and optional job description (`up to 5,000` chars in the UI; `10,000` API cap) via Axios (`300s` timeout) with `ngrok-skip-browser-warning: true` (`allow_headers` in `CORSMiddleware`).
 2. **Transient PDF Extraction:** Starlette's `UploadFile` (`SpooledTemporaryFile`) keeps uploads `<= 1 MB` in memory and may temporarily spool `1–5 MB` uploads to an OS temp file until closed. `resume_parser.py` reads the stream into an in-memory buffer with PyMuPDF (`fitz`), strips icon-font glyphs, cleans Unicode text, runs optional Tesseract OCR if available, and closes all handles without saving PDFs to persistent storage.
 3. **Skill & Requirement Classification:** Normalized extraction matches `139` skills across `8` categories, maps related-skill evidence separately, and classifies JD lines into `mandatory`, `nice_to_have`, or `unspecified` requirements.
-4. **Scoring & LLM Recommendations:** `job_matcher.py` computes `match_score`, chunked `all-MiniLM-L6-v2` `semantic_score`, and weighted `overall_score`. After redacting emails, phone numbers, URLs, profile links, and heuristic first-line names, Ollama (`deepseek-r1:1.5b`) generates coached bullets checked by strict quality filters.
-5. **Response & Optional History:** FastAPI returns parsed text, skills, scores, reconciled requirement summaries, and recommendations. When `HISTORY_ENABLED=false` (manual demo default), `/api/history*` returns HTTP `403` and nothing is saved to SQLite.
+4. **Scoring & Deterministic Recommendations:** `job_matcher.py` computes `match_score`, chunked `all-MiniLM-L6-v2` `semantic_score`, and weighted `overall_score`. `recommendation_service.py` (`rule-based-v1`) generates up to 3 grounded recommendations directly from matched/missing skills, related evidence, structured requirements, and scores.
+5. **Response & Optional History:** FastAPI returns parsed text, skills, scores, reconciled requirement summaries, and recommendations. When `HISTORY_ENABLED=false`, `/api/history*` returns HTTP `403` and nothing is saved to the database.
 
 ### 1.3 Manual Startup (`start_resumeai.bat`)
 
-Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running **[start_resumeai.bat](../start_resumeai.bat)** invokes [resumeai_autostart.ps1](../resumeai_autostart.ps1), which verifies or starts Ollama, FastAPI (`127.0.0.1:8000` with `HISTORY_ENABLED=false`, exact allowed origins, and optimized `OLLAMA_*` values), Vite (`127.0.0.1:5173`), and `ngrok` (`negation-cotton-drew.ngrok-free.dev`), waits for health checks without duplicate processes, and opens both local and Vercel URLs.
+Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running **[start_resumeai.bat](../start_resumeai.bat)** invokes [resumeai_autostart.ps1](../resumeai_autostart.ps1), which starts FastAPI (`127.0.0.1:8000` with `HISTORY_ENABLED=true` and exact allowed origins), Vite (`127.0.0.1:5173`), and `ngrok` (`negation-cotton-drew.ngrok-free.dev`), waits for health checks without duplicate processes, and opens both local and Vercel URLs.
 
 ---
 
@@ -56,7 +56,7 @@ Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running *
 | **Requirements** | [requirement_extractor.py](../backend/app/services/requirement_extractor.py) | Classifies headings and lines into `mandatory`, `nice_to_have`, and `unspecified` priorities across skills, years, portfolio, degree, `9` soft skills, `9` domains, and reconciles line vs. item counts. |
 | **Job Matcher** | [job_matcher.py](../backend/app/services/job_matcher.py) | Lazy-loads `all-MiniLM-L6-v2`, chunks text (`160` words, `30` overlap), computes cosine similarity and hybrid score. |
 | **Privacy Filter** | [privacy.py](../backend/app/utils/privacy.py) | Masks emails, phone numbers, profile links, and URLs prior to LLM prompts. |
-| **LLM Client** | [recommendation_service.py](../backend/app/services/recommendation_service.py) | Serialized Ollama requests (`_ollama_lock`), prompt builder, reasoning/format parser, and validation filters. |
+| **Recommendation Engine** | [recommendation_service.py](../backend/app/services/recommendation_service.py) | Deterministic rule-based recommendation engine (`rule-based-v1`) grounded in skill gaps, related evidence, and requirements. |
 
 ### 2.2 Frontend (`frontend/src/`)
 
@@ -96,10 +96,10 @@ Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running *
   - Requirement invariants: `summary.mandatory.total + summary.nice_to_have.total + summary.unspecified.total == summary.total.total == len(items)`, with `met + missing + unverified == total`.
   - A single recognized JD line (e.g., `"Python, Java, and SQL"`) can yield multiple requirements, and repeated skills across lines deduplicate into one item—which is why both checked requirements and recognized lines are displayed together on the dashboard. Unrecognized lines are excluded from all scoring and reported explicitly.
 
-### 3.3 DeepSeek-R1 (`1.5B`) Recommendation Generation & Validation
-- **Runtime Tuning:** Code defaults are `num_ctx=4096`, `num_predict=1024`, `think=True`, `keep_alive="30m"`, `max_attempts=3`, `timeout=240s`. Manual/demo scripts (`start_resumeai.bat`, `start_public_demo.bat`) configure `OLLAMA_THINK=true`, `OLLAMA_MAX_ATTEMPTS=2`, `OLLAMA_NUM_PREDICT=1024`, `OLLAMA_TIMEOUT_SECONDS=120`.
-- **Output Parsing & Guardrails:** Strips closed and unclosed `<think>` / `<thinking>` tags, Markdown code fences, bold list prefixes (`**1.**`, `(1)`), and section labels; normalizes missing trailing periods only on finished non-truncated sentences (`>= 20` chars, `>= 5` words, no dangling connectors). Filters out fragments, prompt echoes, third-person wording/names, missing-skill claims, invented numbers not in the resume, ungrounded/off-target lines, and duplicates.
-- **Honest Partial Results:** If `1` or `2` bullets pass, they are returned with an explanation of discarded lines—nothing is fabricated. Because the `1.5B` model runs locally, inference can take ~30–120s across attempts or return `incomplete` when strict filters drop candidate bullets.
+### 3.3 Rule-Based Recommendation Generation (`rule-based-v1`)
+- **Deterministic Pipeline:** Builds up to `3` non-duplicate recommendations directly from `matched_skills`, `missing_skills`, `related_skills`, `requirements`, and alignment scores without calling any external LLM API.
+- **Priority Ordering:** Focuses first on mandatory skill gaps or role-specific portfolio gaps, then frames adjacent resume evidence honestly (`without overstating direct proficiency`), highlights matched strengths or unverified requirements with measurable metrics hints, and adds semantic alignment or nice-to-have cues if slots remain.
+- **Empty & Non-Technical Handling:** Blank/missing inputs return `status: "skipped"` with zero fabricated suggestions; JDs with no recognized catalog skills or structured requirements receive general role-alignment guidance with an explicit notice.
 
 ---
 
@@ -140,5 +140,5 @@ Automatic Windows logon startup is disabled (`0` Task Scheduler jobs). Running *
 
 - **Public Demo Dependency:** Public access via Vercel + `ngrok` (`negation-cotton-drew.ngrok-free.dev`) requires the developer's Windows laptop to stay on, awake, and online. Render configuration ([render.yaml](../render.yaml)) is prepared but not deployed.
 - **Security Readiness:** No user authentication, per-user history scoping, API rate limiting, response `Cache-Control: no-store` headers, or SQLite retention TTL yet.
-- **Small-Model & OCR Limits:** Local `deepseek-r1:1.5b` inference may return fewer than `3` bullets or `incomplete` on strict filter checks; image-only PDFs require local Tesseract OCR (`HTTP 422` otherwise).
+- **OCR Limits:** Image-only PDFs without selectable text require local Tesseract OCR (`HTTP 422` otherwise).
 - **Planned:** Add authentication, rate limiting, `owner_id` DB isolation, retention expiry, and optional Render staging deployment ([DEPLOYMENT.md](../DEPLOYMENT.md)).

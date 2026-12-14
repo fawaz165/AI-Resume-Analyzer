@@ -4,7 +4,7 @@
 > - **Frontend (Vercel):** React 18 + Vite 6 static app in `frontend/`, configured via `VITE_API_URL` (with `frontend/vercel.json` SPA/security headers).
 > - **Backend (Render / Cloud Python Host):** FastAPI service in `backend/` ([render.yaml](render.yaml)), serving PDF parsing, skill extraction, `all-MiniLM-L6-v2` semantic similarity, Analysis History, and Career Insights without any dependency on `ngrok`, `localhost`, or a developer laptop.
 > - **Database (PostgreSQL in Production / SQLite Locally):** Production persistence uses managed PostgreSQL via `DATABASE_URL` (avoiding ephemeral container filesystems). Local development continues to use SQLite (`backend/data/resumeai.db`) automatically when `DATABASE_URL` is unset.
-> - **Optional AI Recommendations (Ollama):** `deepseek-r1:1.5b` requires a separate Ollama host (`deploy/ollama/`). When `OLLAMA_BASE_URL` is unset or unreachable in production, recommendations gracefully return `unavailable` while all other features remain operational.
+> - **Rule-Based Recommendations (`rule-based-v1`):** Generates grounded actionable recommendations deterministically inside the FastAPI backend from matched/missing skills, related skill evidence, structured JD requirements, and scores—no external LLM server is required.
 > - **Note:** Deployment configurations in this repository are prepared for cloud deployment; follow the manual Render and Vercel steps below to deploy and verify them in your hosting accounts.
 
 ---
@@ -16,7 +16,7 @@
 | **Frontend** | Vercel | `frontend/` | Reads `VITE_API_URL` at build time; no hardcoded `ngrok` or `localhost` fallback on public domains. |
 | **Backend API** | Render Web Service (`resumeai-api`) | `backend/`, [render.yaml](render.yaml) | Python `3.11.9`, CPU PyTorch + `all-MiniLM-L6-v2` (`standard` plan, >= 2 GB RAM recommended). |
 | **Database** | Managed PostgreSQL (`resumeai-db` / Neon / Supabase) | `DATABASE_URL` | Persistent `analysis_history` storage across restarts and redeployments; automatic non-destructive migrations. |
-| **LLM Service *(Optional)*** | Private Docker Service (`resumeai-ollama`) | [deploy/ollama/](deploy/ollama/Dockerfile) | Requires **2–4 GB RAM** + `5 GB` persistent disk at `/root/.ollama` for `deepseek-r1:1.5b`. |
+| **Recommendation Engine** | Built into FastAPI backend (`rule-based-v1`) | `backend/app/services/recommendation_service.py` | Deterministic recommendations derived from skill gaps, related evidence, requirements, and scores. |
 
 ---
 
@@ -37,10 +37,6 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 | `RATE_LIMIT_AUTH_MAX` / `_PARSE_MAX` / `_HISTORY_MAX` | Optional | `15` / `10` / `60` | Per-client/user request caps per window (`429` + `Retry-After`). |
 | `HF_HOME` | Recommended | `/opt/render/project/src/backend/.hf-cache` | Keeps build-time cached `all-MiniLM-L6-v2` weights available at runtime. |
 | `MAX_JOB_DESCRIPTION_CHARS` | Optional | `10000` | Maximum characters accepted in `job_description`. |
-| `OLLAMA_BASE_URL` | Optional | `""` (empty) or `http://resumeai-ollama:11434` | Leave empty if no Ollama service is deployed; set to an internal/reachable URL if hosting Ollama. |
-| `OLLAMA_MODEL` | Optional | `deepseek-r1:1.5b` | Ollama model tag. |
-| `OLLAMA_TIMEOUT_SECONDS` | Optional | `240` | Shared request timeout budget across generation attempts. |
-| `OLLAMA_THINK` / `OLLAMA_NUM_PREDICT` / `OLLAMA_MAX_ATTEMPTS` | Optional | `true` / `1024` / `3` | Controls DeepSeek reasoning separation, token budget, and quality-check retries. |
 | `RESUMEAI_DB_PATH` | Local / Disk only | `backend/data/resumeai.db` | Used only when `DATABASE_URL` is unset (local SQLite development). |
 
 ### Frontend (Vercel)
@@ -96,10 +92,9 @@ Full reference is in [backend/.env.example](backend/.env.example), [frontend/.en
 1. **Semantic Embeddings (`all-MiniLM-L6-v2`):**
    - Runs directly inside `resumeai-api` using CPU PyTorch (`~90 MB` model weights cached during build via `HF_HOME`).
    - Requires `>= 2 GB` RAM (`standard` plan in `render.yaml`) to load and run reliably alongside FastAPI and PyMuPDF.
-2. **LLM Recommendations (`deepseek-r1:1.5b` via Ollama):**
-   - **Not included in `resumeai-api` or Vercel.** Local `127.0.0.1:11434` is not reachable from a cloud backend.
-   - To enable AI recommendations in production, deploy [deploy/ollama/Dockerfile](deploy/ollama/Dockerfile) as a **private** service (never expose port `11434` publicly; Ollama has no built-in auth) with **2–4 GB RAM** and a **5 GB** disk at `/root/.ollama`, then set `OLLAMA_BASE_URL=http://resumeai-ollama:11434` (or your private service URL) on `resumeai-api`.
-   - When `OLLAMA_BASE_URL` is left empty or Ollama is unreachable, `/api/resumes/parse` still completes (`200 OK`) with exact matching, semantic scoring, requirements analysis, and history persistence, while returning `recommendations_available: false` (`status: "unavailable"`).
+2. **Rule-Based Recommendations (`rule-based-v1`):**
+   - Runs deterministically inside `resumeai-api` with zero external model server or GPU dependencies.
+   - Generates up to 3 prioritized, grounded recommendations covering missing skills/portfolio gaps, transferable related-skill evidence, unverified requirements or matched strengths, nice-to-have gaps, and semantic alignment cues.
 
 ---
 
