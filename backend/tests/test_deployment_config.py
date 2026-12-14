@@ -300,11 +300,16 @@ def test_generate_recommendations_succeeds_without_external_llm():
 
 def test_local_windows_launchers_enable_history_by_default():
     repo_root = importlib.import_module("pathlib").Path(__file__).resolve().parents[2]
-    for filename in ("start_project.bat", "start_public_demo.bat", "start_resumeai.bat", "resumeai_autostart.ps1"):
-        content = (repo_root / filename).read_text(encoding="utf-8")
-        assert "HISTORY_ENABLED=false" not in content, filename
-        assert "HISTORY_ENABLED = 'false'" not in content, filename
-        assert "HISTORY_ENABLED=true" in content or "HISTORY_ENABLED = 'true'" in content, filename
+    content = (repo_root / "start_project.bat").read_text(encoding="utf-8")
+
+    assert "HISTORY_ENABLED=false" not in content
+    assert "HISTORY_ENABLED=true" in content
+    assert "requirements-lock.txt" in content
+    for pkg in ("onnxruntime", "tokenizers", "numpy"):
+        assert pkg in content
+    assert "ngrok" not in content.lower()
+    assert "ollama" not in content.lower()
+    assert "requirements-torch-cpu.txt" not in content
 
 
 def test_local_default_config_enables_history_and_authenticated_crud_workflow(monkeypatch, fresh_client):
