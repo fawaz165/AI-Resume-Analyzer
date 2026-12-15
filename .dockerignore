@@ -9,7 +9,6 @@ frontend
 
 # Docs, local scripts, and Render config
 docs
-deploy
 *.md
 *.bat
 *.ps1
